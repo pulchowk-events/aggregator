@@ -803,12 +803,13 @@ If the bot IS responding in a foreign guild, that's a real bug — check `unauth
 
 ### "Website sync says 'Prune ABORTED'"
 
-The website sync runs three independent tables (events, jobs, scholarships), and each has its own pair of prune guards. Both fire warnings when tripped:
+The website sync runs three independent tables (events, jobs, scholarships). A prune abort preserves the existing site rows and now reports the orphan/existing counts plus the configured automatic cap:
 
 - `empty_eligible_set` — 0 eligible items but existing rows in the target table. Almost always a scrape failure upstream. Check the last scrape's per-source verdicts.
 - `delete_threshold_exceeded` — >50% of bot-origin rows would be pruned. A scrape probably returned a wrong-shaped set. Verify with `/website-sync health`.
+- `prune_limit_exceeded` — the orphan count is above `max(WEBSITE_SYNC_PRUNE_MIN_ABS, floor(existing × WEBSITE_SYNC_PRUNE_MAX_FRACTION))`. Defaults are 10 rows and 10%; for example, 50/269 orphans exceeds the 26-row automatic cap.
 
-Neither guard is a failure — both are refusals to delete, which is the correct response. Investigate what caused the anomalous set, fix, then re-sync. Per-table aborts are independent — a bad event scrape can't block the jobs or scholarships prune.
+These guards refuse deletion; they do not prove the rows are stale. Run `/website-sync health`, inspect the current eligible set and scrape verdicts, then fix the cause and sync again. If the rows are confirmed stale, `/website-sync prune` is the explicit force option and bypasses the threshold guard. Do not raise the automatic threshold just to silence an alert. Per-table aborts are independent — a bad event scrape cannot block jobs or scholarship sync/pruning.
 
 ### "Website sync runs but nothing reaches the site"
 

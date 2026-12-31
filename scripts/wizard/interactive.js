@@ -83,7 +83,7 @@ function previewLines(src, n = 4) {
     return src.split('\n').slice(0, n).map((l) => '    ' + l).join('\n');
 }
 
-function runVerify(name, candidatePath) {
+function runVerify(name, candidatePath, type = null) {
     return new Promise((resolve) => {
         let output = '';
         let finished = false;
@@ -93,6 +93,7 @@ function runVerify(name, candidatePath) {
             resolve(result);
         };
         const args = [path.join(REPO, 'scripts', 'verify-source.js'), name];
+        if (type) args.push('--type', type);
         if (candidatePath) args.push('--candidate', candidatePath);
         const child = spawn('node', args, {
             cwd: REPO, stdio: ['inherit', 'pipe', 'pipe']

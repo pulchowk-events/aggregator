@@ -494,7 +494,14 @@ async function syncOneTable(bot, { tableName, rows, label, emit, log, startMs, s
 
     // Prune orphans, with two safety guards.
     const currentKeys = new Set(rows.map((r) => r.bot_dedup_key));
-    const pruneResult = { deleted: 0, aborted: false, reason: null };
+    const pruneResult = {
+        deleted: 0,
+        aborted: false,
+        reason: null,
+        orphanCount: 0,
+        existingCount: 0,
+        limit: null
+    };
     try {
         if (DEBUG_BATCHES) log(`[${label}] Checking for orphan rows to prune...`);
         emit({ phase: 'pruning_start', table: label });
@@ -504,24 +511,28 @@ async function syncOneTable(bot, { tableName, rows, label, emit, log, startMs, s
             .like('origin', 'scraper:%');
         if (fetchErr) throw fetchErr;
 
+        const existingCount = (existing || []).length;
         const orphans = (existing || []).filter((r) => r.bot_dedup_key && !currentKeys.has(r.bot_dedup_key));
+        const guard = pruneGuard(orphans.length, existingCount);
+        pruneResult.orphanCount = orphans.length;
+        pruneResult.existingCount = existingCount;
+        pruneResult.limit = guard.limit;
         if (DEBUG_BATCHES) log(`[${label}] ${orphans.length} orphan(s) out of ${(existing || []).length} existing bot row(s)`);
 
-        if (rows.length === 0 && (existing || []).length > 0) {
+        if (rows.length === 0 && existingCount > 0) {
             pruneResult.aborted = true;
             pruneResult.reason = 'empty_eligible_set';
             log(`[${label}] 🚨 Prune ABORTED: eligible=0 but table has ${existing.length} bot row(s)`);
-        } else if (orphans.length > (existing || []).length * 0.5 && (existing || []).length > 10) {
+        } else if (orphans.length > existingCount * 0.5 && existingCount > 10) {
             pruneResult.aborted = true;
             pruneResult.reason = 'delete_threshold_exceeded';
-            log(`[${label}] 🚨 Prune ABORTED: would delete ${orphans.length}/${existing.length} (>50%)`);
-        } else if (pruneGuard(orphans.length, (existing || []).length).abort) {
-            const g = pruneGuard(orphans.length, (existing || []).length);
+            log(`[${label}] 🚨 Prune ABORTED: would delete ${orphans.length}/${existingCount} (>50%)`);
+        } else if (guard.abort) {
             pruneResult.aborted = true;
             pruneResult.reason = 'prune_limit_exceeded';
-            log(`[${label}] PRUNE SKIPPED: ${orphans.length}/${existing.length} orphan(s) exceeds limit ${g.limit} (max(${g.minAbs}, ${Math.round(g.maxFraction * 100)}%)). Nothing deleted this run.`);
-            auditLog('website_sync', `[${label}] Prune skipped by guard: ${orphans.length}/${existing.length} orphan(s), limit ${g.limit}`, {
-                table: tableName, orphans: orphans.length, existing: existing.length, limit: g.limit,
+            log(`[${label}] PRUNE SKIPPED: ${orphans.length}/${existingCount} orphan(s) exceeds limit ${guard.limit} (max(${guard.minAbs}, ${Math.round(guard.maxFraction * 100)}%)). Nothing deleted this run.`);
+            auditLog('website_sync', `[${label}] Prune skipped by guard: ${orphans.length}/${existingCount} orphan(s), limit ${guard.limit}`, {
+                table: tableName, orphans: orphans.length, existing: existingCount, limit: guard.limit,
                 sampleKeys: orphans.slice(0, 25).map((o) => o.bot_dedup_key)
             }, 'warn');
         } else if (orphans.length > 0) {
@@ -557,6 +568,9 @@ async function syncOneTable(bot, { tableName, rows, label, emit, log, startMs, s
         prunedCount: pruneResult.deleted,
         pruneAborted: pruneResult.aborted,
         pruneAbortReason: pruneResult.reason,
+        pruneOrphanCount: pruneResult.orphanCount,
+        pruneExistingCount: pruneResult.existingCount,
+        pruneLimit: pruneResult.limit,
         errors: batchStats.errors,
         skipped: skippedInfo,
         durationMs: Date.now() - tableStartMs
@@ -729,21 +743,33 @@ async function syncWebsite(bot, options = {}) {
 
     if (!DRY_RUN && bot.sendLogEmbed) {
         const totalFailed = eventsFailed + jobsFailed + scholarshipsFailed;
-        const pruneAborts = [
-            eventResult.pruneAborted ? 'events' : null,
-            jobResult && jobResult.pruneAborted ? 'jobs' : null,
-            scholarshipResult && scholarshipResult.pruneAborted ? 'scholarships' : null
+        const pruneAbortResults = [
+            eventResult.pruneAborted ? { label: 'events', result: eventResult } : null,
+            jobResult && jobResult.pruneAborted ? { label: 'jobs', result: jobResult } : null,
+            scholarshipResult && scholarshipResult.pruneAborted ? { label: 'scholarships', result: scholarshipResult } : null
         ].filter(Boolean);
-        const status = totalFailed > 0 ? 'warn' : (pruneAborts.length > 0 ? 'warn' : 'pass');
+        const status = totalFailed > 0 ? 'warn' : (pruneAbortResults.length > 0 ? 'warn' : 'pass');
 
         const tableField = (label, result) => {
             if (!result) return { name: label, value: '(disabled)', inline: true };
             const parts = [`${result.syncedCount} synced`];
             if (result.prunedCount) parts.push(`${result.prunedCount} pruned`);
             if (result.failedCount) parts.push(`${result.failedCount} failed`);
-            if (result.pruneAborted) parts.push('prune ABORTED');
+            if (result.pruneAborted) {
+                parts.push(`prune ABORTED ${result.pruneOrphanCount}/${result.pruneExistingCount} (cap ${result.pruneLimit})`);
+            }
             return { name: label, value: parts.join(' \u00b7 '), inline: true };
         };
+        const pruneDetails = pruneAbortResults.map(({ label, result }) => {
+            const counts = `${result.pruneOrphanCount}/${result.pruneExistingCount} orphan rows`;
+            if (result.pruneAbortReason === 'empty_eligible_set') {
+                return `**${label}**: no eligible rows but ${result.pruneExistingCount} site rows remain. Fix the empty eligible set before pruning.`;
+            }
+            if (result.pruneAbortReason === 'delete_threshold_exceeded') {
+                return `**${label}**: ${counts} would exceed the 50% guard; inspect the eligible set before any force prune.`;
+            }
+            return `**${label}**: ${counts} exceeds the automatic cap of ${result.pruneLimit}. Review \`/website-sync health\`; use \`/website-sync prune\` only after confirming those rows are stale.`;
+        });
 
         discordLog.send(bot, {
             status,
@@ -753,8 +779,8 @@ async function syncWebsite(bot, options = {}) {
                 tableField('jobs', jobResult),
                 tableField('scholarships', scholarshipResult)
             ],
-            description: pruneAborts.length > 0
-                ? `Prune aborted for ${pruneAborts.join(', ')} \u2014 safety guard tripped, no rows deleted.`
+            description: pruneDetails.length > 0
+                ? `Automatic prune protected existing site rows; no rows were deleted.\n${pruneDetails.join('\n')}`
                 : undefined,
             footer: `${durationMs}ms \u00b7 mode: ${DRY_RUN ? 'DRY-RUN' : 'LIVE'}`
         }).catch(() => {});
