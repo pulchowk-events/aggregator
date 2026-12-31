@@ -255,6 +255,33 @@ test('missing destinations and identities fall back without a database write', a
     }
 });
 
+test('malformed item identity fields fall back without throwing or writing', async () => {
+    const h = setup();
+    try {
+        const throwingBot = { getEventDedupKey: () => { throw new Error('identity failure'); } };
+        assert.equal(
+            await h.redirects.ensureRedirectUrl(throwingBot, { id: 'bad-event', url: 'https://source.example' }),
+            null
+        );
+        assert.equal(
+            await h.redirects.ensureRedirectUrl(bot(), {
+                itemType: 'scholarship',
+                title: 'Bad URL type',
+                url: { malformed: true },
+                registrationUrl: 'https://apply.example/scholarship'
+            }),
+            null
+        );
+        assert.equal(h.calls.length, 0);
+        assert.deepEqual(
+            h.audit.map((entry) => entry[2].reason),
+            ['identity_generation_failed', 'identity_generation_failed']
+        );
+    } finally {
+        h.restore();
+    }
+});
+
 test('Supabase response errors and rejected requests are observable fallbacks', async () => {
     for (const options of [
         { upsertError: new Error('relation does not exist') },

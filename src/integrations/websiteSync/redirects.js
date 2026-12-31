@@ -74,7 +74,12 @@ async function ensureRedirectUrl(bot, item) {
     if (!targetUrl) return null;
     if (!isHttpUrl(targetUrl)) return recordFallback(item, 'unsupported_destination');
 
-    const dedupKey = getRedirectDedupKey(bot, item, category);
+    let dedupKey;
+    try {
+        dedupKey = getRedirectDedupKey(bot, item, category);
+    } catch (error) {
+        return recordFallback(item, 'identity_generation_failed', error);
+    }
     if (typeof dedupKey !== 'string' || !dedupKey.trim()) {
         return recordFallback(item, 'missing_identity');
     }
