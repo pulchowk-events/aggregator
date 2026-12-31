@@ -198,6 +198,7 @@ async function runUpdate(options) {
         const listing = await captureListing(url, options.useProfile);
         const detail = await captureDetail(listing, url, options.useProfile);
         const detected = detectSiteType(listing, detail);
+        await closeBrowser();
 
         fs.writeFileSync(candidate.extractorPath, extractorStub(source.name, source.type, detected));
         fs.writeFileSync(candidate.promptPath, writeCandidatePrompt({
