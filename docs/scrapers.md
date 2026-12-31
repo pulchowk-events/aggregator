@@ -550,6 +550,14 @@ Administrators can use `/source update <name>` from a guild text channel. Add th
 
 The candidate is executed by the existing live verifier with the bot process permissions. Only submit code you trust. A candidate is promoted only when verification returns an `ok` verdict with at least one item; failed candidates leave the installed extractor unchanged and can be revised in the same thread. Successful updates keep a timestamped backup, archive the thread, and require a bot restart. A source may have only one active Discord update thread, and the session expires after 24 hours.
 
+### Adding a source from Discord
+
+Use `/source add <name> <type> <url>` from a guild text channel. The bot captures listing/detail evidence and opens a private thread with the generated prompt; optional `notes` and `transport` work the same as for updates. The wrapper and extractor are not installed during the LLM round-trip. The candidate is verified with the selected source type, then the extractor and wrapper are installed together only after a passing `ok` verdict with items. Failed candidates remain replaceable in the thread. Restart the bot to load the new source.
+
+### Removing a source from Discord
+
+Use `/source remove <name> <confirm>` and type the exact source slug in both fields. The wrapper and extractor are moved to adjacent timestamped `.bak` files, which the registry does not load; no code is irreversibly deleted. This disables future scrapes after a restart but intentionally leaves cached events and existing website rows untouched. Use `/cleanup` or website-sync operations separately if those records should also be removed. An active add/update session blocks removal.
+
 **Find the origin.** The extractor file's first commit identifies which repair path applies:
 
 ```bash

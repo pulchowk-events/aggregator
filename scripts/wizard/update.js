@@ -265,6 +265,8 @@ module.exports = {
     parseArgs,
     findExistingSource,
     promoteCandidate,
+    captureListing,
+    captureDetail,
     prepareUpdateCandidate,
     cleanupCandidateFiles,
     runUpdate

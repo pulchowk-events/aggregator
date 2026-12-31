@@ -124,6 +124,9 @@ test('18.6 percent orphans (50/269, the prod case): skipped with prune_limit_exc
     assert.equal(r.pruneAborted, true);
     assert.equal(r.pruneAbortReason, 'prune_limit_exceeded');
     assert.equal(r.prunedCount, 0);
+    assert.equal(r.pruneOrphanCount, 50);
+    assert.equal(r.pruneExistingCount, 269);
+    assert.equal(r.pruneLimit, 26);
     assert.equal(h.fake.calls.delete.length, 0);
     assert.equal(h.fake.size(), 269);
     const a = h.audits.find((x) => /Prune skipped by guard/.test(x.msg));

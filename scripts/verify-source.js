@@ -7,6 +7,7 @@
 // Usage:
 //   node scripts/verify-source.js <source-name>
 //   node scripts/verify-source.js <source-name> --candidate <extractor-file>
+//   node scripts/verify-source.js <source-name> --type <type> --candidate <extractor-file>
 //   node scripts/verify-source.js scholarshipsads
 //   node scripts/verify-source.js katajaam
 //
@@ -20,8 +21,13 @@ const args = process.argv.slice(2);
 const sourceName = args[0];
 const candidateIndex = args.indexOf('--candidate');
 const candidatePath = candidateIndex === -1 ? null : args[candidateIndex + 1];
-if (!sourceName || (candidateIndex !== -1 && (!candidatePath || candidatePath.startsWith('--')))) {
-    console.error('Usage: node scripts/verify-source.js <source-name> [--candidate <extractor-file>]');
+const typeIndex = args.indexOf('--type');
+const requestedType = typeIndex === -1 ? null : args[typeIndex + 1];
+const TYPES = ['events', 'jobs', 'scholarships'];
+if (!sourceName || sourceName.startsWith('--') ||
+    (candidateIndex !== -1 && (!candidatePath || candidatePath.startsWith('--'))) ||
+    (typeIndex !== -1 && (!requestedType || !TYPES.includes(requestedType)))) {
+    console.error('Usage: node scripts/verify-source.js <source-name> [--type <events|jobs|scholarships>] [--candidate <extractor-file>]');
     console.error('Example: node scripts/verify-source.js scholarshipsads');
     process.exit(1);
 }
@@ -34,11 +40,12 @@ const { classifyOutcome } = require(path.join(REPO, 'src', 'scrapers', 'diagnost
 const { normalizeByType } = require(path.join(REPO, 'src', 'scrapers', 'scrapeAll'));
 
 // Find the source's type by scanning all type dirs
-const TYPES = ['events', 'jobs', 'scholarships'];
-let sourceType = null;
-for (const t of TYPES) {
-    const dir = path.join(REPO, 'src', 'scrapers', 'sources', t);
-    if (fs.existsSync(path.join(dir, `${sourceName}.js`))) { sourceType = t; break; }
+let sourceType = requestedType;
+if (!sourceType) {
+    for (const t of TYPES) {
+        const dir = path.join(REPO, 'src', 'scrapers', 'sources', t);
+        if (fs.existsSync(path.join(dir, `${sourceName}.js`))) { sourceType = t; break; }
+    }
 }
 if (!sourceType) {
     console.error(`No source wrapper found for "${sourceName}" in sources/{events,jobs,scholarships}/`);

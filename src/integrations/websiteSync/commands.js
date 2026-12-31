@@ -36,6 +36,11 @@ function formatProgressMessage(p) {
     return '🔄 Working...';
 }
 
+function formatPruneAbort(result) {
+    if (!result || !result.pruneAborted) return '';
+    return ` 🚨 prune ABORTED (${result.pruneOrphanCount}/${result.pruneExistingCount} orphans; cap ${result.pruneLimit}; ${result.pruneAbortReason})`;
+}
+
 function formatFinalResult(r) {
     const icon = r.ok ? '✅' : '⚠️';
     const mode = r.dryRun ? ' **[DRY RUN]**' : '';
@@ -46,13 +51,13 @@ function formatFinalResult(r) {
         (ev.skipped && ev.skipped.collision ? `, ${ev.skipped.collision} collision` : '') +
         (ev.prunedCount > 0 ? `, ${ev.prunedCount} pruned` : '') +
         (ev.failedCount > 0 ? `, ⚠️ ${ev.failedCount} failed` : '') +
-        (ev.pruneAborted ? ` 🚨 prune aborted (${ev.pruneAbortReason})` : '');
+        formatPruneAbort(ev);
     const jbLine = jb
         ? `Jobs: ${jb.syncedCount} synced` +
             (jb.skipped && jb.skipped.noUrl ? `, ${jb.skipped.noUrl} no URL` : '') +
             (jb.prunedCount > 0 ? `, ${jb.prunedCount} pruned` : '') +
             (jb.failedCount > 0 ? `, ⚠️ ${jb.failedCount} failed` : '') +
-            (jb.pruneAborted ? ` 🚨 prune aborted (${jb.pruneAbortReason})` : '')
+            formatPruneAbort(jb)
         : 'Jobs: sync disabled';
     const sb = r.scholarships;
     const sbLine = sb
@@ -60,7 +65,7 @@ function formatFinalResult(r) {
             (sb.skipped && sb.skipped.noUrl ? `, ${sb.skipped.noUrl} no URL` : '') +
             (sb.prunedCount > 0 ? `, ${sb.prunedCount} pruned` : '') +
             (sb.failedCount > 0 ? `, ⚠️ ${sb.failedCount} failed` : '') +
-            (sb.pruneAborted ? ` 🚨 prune aborted (${sb.pruneAbortReason})` : '')
+            formatPruneAbort(sb)
         : 'Scholarships: sync disabled';
     const errs = r.errors.length > 0 ? `\n\nErrors:\n${r.errors.slice(0, 5).join('\n')}` : '';
     return `${icon}${mode} Sync complete.\n${evLine}\n${jbLine}\n${sbLine}\nDuration: ${r.durationMs}ms${errs}`;
@@ -172,4 +177,4 @@ async function handleCommand(interaction, bot) {
     if (sub === 'prune') return handlePrune(bot, interaction);
 }
 
-module.exports = { commands, handleCommand };
+module.exports = { commands, handleCommand, formatFinalResult, formatPruneAbort };

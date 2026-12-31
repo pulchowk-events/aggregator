@@ -451,11 +451,12 @@ All commands are guild-scoped to `HOME_GUILD_ID` and require Discord's `ADMINIST
 | `/status` | Pending/posted/skipped counts, autopost tracks, next scrape time |
 | `/health` | Permission check across every configured channel |
 | `/source update <name> [url] [notes]` | Open a private thread, get a fresh LLM prompt, and verify an extractor candidate before replacing the source |
+| `/source add <name> <type> <url> [notes] [transport]` | Generate a new source in a private thread and install only after live verification |
+| `/source remove <name> <confirm>` | Archive source code after exact-name confirmation; cached/site records are preserved |
 | `/stats [days]` | Posting volume from the marker files |
 | `/uptime` | Process uptime, memory, version |
 | `/find <query>` | Search pending/posted/skipped/archived items by title |
 
-Source-failure alerts are grouped into one digest after each scrape run. Each entry includes its failure streak, classifier verdict, and a verdict-specific next step. For listing/detail DOM drift, `/source update <name>` creates a private thread with fresh page evidence attached as a prompt. Choose manual prompt/upload or DeepSeek Connect; the candidate runs with the bot process permissions, is live-verified, and only replaces the extractor if it returns items with an `ok` verdict. The existing extractor is backed up, and the bot must be restarted to load the update.
 | `/backup` | Download the current `cache.json` |
 | `/clear-skipped` | Empty the in-memory skipped list |
 | `/dedupe [channel] [limit]` | Scan live channels for duplicate messages and remove extras |
@@ -463,6 +464,10 @@ Source-failure alerts are grouped into one digest after each scrape run. Each en
 | `/autopublish on/off/status` | Auto-crosspost new posts after dedupe clears them |
 | `/settings set-logs` / `set-schedule` / `set-lead-days` / `set-needs-attention-expiry-days` / `toggle-missed-scrape-catchup` | Persistent configuration overrides |
 | `/shutdown` | Stop autopost and exit the process (for supervisor-managed restarts) |
+
+Source-failure alerts are grouped into one digest after each scrape run. Each entry includes its failure streak, classifier verdict, and a verdict-specific next step. `/source add` and `/source update` create private threads with fresh page evidence attached as prompts. Choose manual prompt/upload or DeepSeek Connect; candidate code runs with bot process permissions and is installed only after live verification returns items with an `ok` verdict. Update keeps a timestamped extractor backup; remove moves both source files to timestamped `.bak` files. Restart the bot to apply add/update/remove. Remove does not delete cached items or website records.
+
+Website prune abort notifications include the orphan count, existing-row count, and automatic cap. Run `/website-sync health` to inspect the discrepancy. `/website-sync prune` is the explicit force option; review the rows first, especially when the eligible set is empty or the guard reports more than 50% orphaned.
 
 ## Configuration
 
