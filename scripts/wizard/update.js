@@ -22,10 +22,10 @@ const tui = require('./tui');
 function parseArgs(argv) {
     const [name, ...args] = argv;
     if (!name || name.startsWith('-')) {
-        throw new Error('Usage: pulchowk-events update <name> [--url <listing-url>] [--notes <text>] [--profile]');
+        throw new Error('Usage: pulchowk-events update <name> [--url <listing-url>] [--notes <text>] [--profile] [--resume-after-timeout]');
     }
 
-    const options = { name, url: null, notes: null, useProfile: false };
+    const options = { name, url: null, notes: null, useProfile: false, resumeAfterTimeout: false };
     for (let i = 0; i < args.length; i++) {
         const arg = args[i];
         if (arg === '--url' || arg === '--notes') {
@@ -35,6 +35,8 @@ function parseArgs(argv) {
             else options.notes = value;
         } else if (arg === '--profile') {
             options.useProfile = true;
+        } else if (arg === '--resume-after-timeout') {
+            options.resumeAfterTimeout = true;
         } else {
             throw new Error(`Unknown option "${arg}"`);
         }
@@ -216,7 +218,8 @@ async function runUpdate(options) {
             url,
             isUpdate: true,
             updateSourceName: source.name,
-            candidatePath: candidate.extractorPath
+            candidatePath: candidate.extractorPath,
+            resumeAfterTimeout: options.resumeAfterTimeout
         });
         if (!result.ok) {
             console.log(`\n${source.name} was not updated; the existing extractor is unchanged.`);
@@ -224,6 +227,7 @@ async function runUpdate(options) {
         }
 
         const backupPath = promoteCandidate(candidate.extractorPath, source.extractorPath, true);
+        tui.step(8, 8, 'Promote verified extractor');
         console.log(`\nUpdated ${source.name} (${source.type}) after live verification.`);
         console.log(`  Previous extractor backup: ${path.relative(REPO, backupPath)}`);
         console.log('  Restart the bot to load the updated extractor.');

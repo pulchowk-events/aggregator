@@ -119,7 +119,7 @@ Do not run the bot under `nohup ... &` or `screen`/`tmux` alone. Those survive a
 
 Three config layers, all loaded at boot:
 
-1. **`.env`** — secrets and deployment identifiers. Bot runtime settings are read via [`src/config/env.js`](../src/config/env.js) and validated at startup. `EXTENSION_TOKEN` is a batch-CLI-only setting read directly by the batch tools.
+1. **`.env`** — secrets and deployment identifiers. Bot runtime settings are read via [`src/config/env.js`](../src/config/env.js) and validated at startup. `EXTENSION_TOKEN` is a CLI-only setting used by batch paste and the scraper update wizard's DeepSeek Connect mode.
 2. **`src/config/constants.js`** — behavioral tunables. Read-only at process start (except where the code explicitly reads from `cache.settings` at runtime, which overrides).
 3. **`src/config/emojis.js`** and **`src/config/roles.js`** — server-specific IDs (emoji assets, hardcoded ping roles). Edit these files when forking to a different Discord server.
 
@@ -165,7 +165,7 @@ Optional:
 | `JOB_BROWSER_USER_DATA_DIR` | falls back to `BROWSER_USER_DATA_DIR` | Optional profile override for job scrapers. |
 | `SCRAPE_CRON` | `0 */6 * * *` | Default scrape schedule (5-field cron). Overridable at runtime via `/settings set-schedule`. |
 | `DEV_MODE` | `false` | Blocks live posting, autopost, sync writes, and other production-only actions when `true`; invalid non-empty values fail closed as `true`. |
-| `EXTENSION_TOKEN` | — | Optional token used only by the batch CLI extension transport. It is not a bot-runtime setting. |
+| `EXTENSION_TOKEN` | — | Optional token for the batch CLI extension transport and scraper update wizard. It is not a bot-runtime setting. |
 | `TEST_TO_LIVE_PROMOTION_DELAY_MINUTES` | `30` | Delay before eligible test posts are promoted to live. |
 | `TEST_TO_LIVE_PROMOTION_SWEEP_CRON` | `*/5 * * * *` | Schedule for the test-to-live promotion sweep. |
 

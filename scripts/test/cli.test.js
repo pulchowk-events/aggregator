@@ -43,6 +43,8 @@ test('update help explains candidate verification and supported options', () => 
     assert.match(result.stdout, /Usage: pulchowk-events update <name>/);
     assert.match(result.stdout, /--url <url>/);
     assert.match(result.stdout, /replaced only after the candidate passes live verification/);
+    assert.match(result.stdout, /clipboard\/manual or DeepSeek Connect/);
+    assert.match(result.stdout, /--resume-after-timeout/);
 });
 
 test('update refuses names that are not registered sources', () => {
