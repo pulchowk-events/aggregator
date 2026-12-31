@@ -535,9 +535,14 @@ pulchowk-events update <name>
 pulchowk-events update merojob --url "https://merojob.com/category/it-telecommunication?limit=100"
 ```
 
-The command captures new listing/detail evidence and reuses the source wizard's prompt, clipboard, and verification flow. It tests the LLM result as a temporary candidate. The existing extractor is left untouched if the candidate is invalid or verification fails; after a passing verification, the candidate replaces only that extractor and the previous file is retained as a timestamped `.bak` backup. The wrapper and source identity do not change, so the bot will not register a duplicate source. Restart the bot after the update so it reloads the extractor.
+The command captures new listing/detail evidence and then offers two ways to get the extractor code:
 
-The listing URL is inferred from the existing extractor when possible. The command asks you to confirm or correct that URL; pass `--url` to provide it directly. `--profile` uses the warm Windows browser profile and requires the bot/browser using that profile to be stopped.
+- **Clipboard/manual** — choose a supported LLM, paste the generated prompt, then return the response through the clipboard or terminal.
+- **DeepSeek Connect** — send the prompt through the existing browser extension transport and receive the response automatically. This requires Node.js 22+, `EXTENSION_TOKEN` in `.env`, the DeepSeek Connect extension loaded in Brave, and exactly one open DeepSeek tab.
+
+Both modes test the LLM result as a temporary candidate. The existing extractor is left untouched if the candidate is invalid or verification fails; after a passing verification, the candidate replaces only that extractor and the previous file is retained as a timestamped `.bak` backup. The wrapper and source identity do not change, so the bot will not register a duplicate source. Restart the bot after the update so it reloads the extractor.
+
+The listing URL is inferred from the existing extractor when possible. The command asks you to confirm or correct that URL; pass `--url` to provide it directly. `--profile` uses the warm Windows browser profile and requires the bot/browser using that profile to be stopped. If an extension request times out with an uncertain result, confirm the extension queue is idle before rerunning with `--resume-after-timeout`; this only clears the local request guard.
 
 **Find the origin.** The extractor file's first commit identifies which repair path applies:
 

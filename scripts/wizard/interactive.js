@@ -108,32 +108,116 @@ function runVerify(name, candidatePath) {
     });
 }
 
+async function requestWithExtension(ctx, dependencies = {}) {
+    if (!dependencies.transport && !process.env.EXTENSION_TOKEN) {
+        throw new Error('DeepSeek Connect mode requires EXTENSION_TOKEN in .env and the browser extension to be loaded.');
+    }
+    if (!dependencies.transport && Number(process.versions.node.split('.')[0]) < 22) {
+        throw new Error('DeepSeek Connect mode requires Node.js 22 or newer; clipboard mode is still available.');
+    }
+
+    const ExtensionTransport = dependencies.ExtensionTransport ||
+        (!dependencies.transport && require('../batch/lib/transport-extension').ExtensionTransport);
+    const extensionSync = dependencies.extensionSync ||
+        require('../batch/lib/extension-sync');
+    const sendWithRetry = dependencies.sendWithRetry ||
+        require('../batch/paste-extension').sendWithRetry;
+    const ProviderRouter = dependencies.ProviderRouter ||
+        require('../batch/lib/provider-router').ProviderRouter;
+
+    const transport = dependencies.transport || new ExtensionTransport();
+    const sync = dependencies.sync || extensionSync.createExtensionSync();
+    const sourceName = ctx.updateSourceName || ctx.name;
+    const chatName = `pulchowk-update-${sourceName}-${Date.now()}`;
+
+    try {
+        const acknowledged = sync.assertReady(!!ctx.resumeAfterTimeout);
+        if (acknowledged) {
+            tui.warn(`Acknowledged the previous ${acknowledged.operation} request for "${acknowledged.name}".`);
+        }
+
+        await transport.start();
+        const router = await ProviderRouter.fromServer(transport.client);
+        const providers = router.names();
+        if (providers.length === 0) throw new Error('DeepSeek Connect reported no available providers.');
+        const provider = router.decide(sourceName, {}).provider;
+        const tabResult = await transport.client.tabs();
+        router.checkTabs(provider, tabResult && tabResult.tabs);
+
+        await extensionSync.sendGuardedRequest(sync, {
+            name: sourceName,
+            provider,
+            operation: 'open'
+        }, (pending) => transport.open({
+            chatName,
+            provider,
+            requestId: pending.requestId
+        }));
+
+        const response = await sendWithRetry(
+            transport,
+            sync,
+            chatName,
+            provider,
+            ctx.promptBody,
+            180000
+        );
+        if (!response || typeof response.content !== 'string') {
+            throw new Error('DeepSeek Connect returned no text response.');
+        }
+        return { content: response.content, provider };
+    } finally {
+        await transport.shutdown();
+    }
+}
+
 async function flowPasteAndVerify(ctx, totalSteps, stepOffset) {
     const { name, extractorPath } = ctx;
     const relExtractor = path.relative(REPO, extractorPath);
 
-    tui.step(stepOffset + 1, totalSteps, 'Get the code back from the LLM');
-    tui.info('When the LLM finishes, copy its code block (Ctrl/Cmd + A inside the block, then Ctrl/Cmd + C).');
-    tui.info('Then come back here.');
-    console.log('');
-    await tui.waitForEnter('Press Enter when the code is in your clipboard');
-
-    let raw = readFromClipboard();
-    let source = 'clipboard';
-
-    if (!raw || raw.trim().length < 50) {
-        tui.warn('Clipboard is empty. Paste the code below, then type EOF on its own line:');
-        console.log('');
-        const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-        const lines = [];
-        while (true) {
-            const line = await new Promise((r) => rl.question('  ', r));
-            if (line === 'EOF') break;
-            lines.push(line);
+    let raw;
+    let source;
+    if (ctx.transportMode === 'extension') {
+        tui.step(stepOffset + 1, totalSteps, 'Generate through DeepSeek Connect');
+        const promptBody = fs.readFileSync(ctx.promptPath, 'utf8');
+        const sp = tui.spinner('Connecting to DeepSeek Connect and waiting for the reply...');
+        sp.start();
+        try {
+            const response = await requestWithExtension({
+                ...ctx,
+                promptBody
+            });
+            raw = response.content;
+            source = `DeepSeek Connect (${response.provider})`;
+            sp.stop(`Reply received via ${response.provider}`, true);
+        } catch (error) {
+            sp.stop(`Extension request failed: ${error.message}`, false);
+            throw error;
         }
-        rl.close();
-        raw = lines.join('\n');
-        source = 'manual paste';
+    } else {
+        tui.step(stepOffset + 1, totalSteps, 'Get the code back from the LLM');
+        tui.info('When the LLM finishes, copy its code block (Ctrl/Cmd + A inside the block, then Ctrl/Cmd + C).');
+        tui.info('Then come back here.');
+        console.log('');
+        await tui.waitForEnter('Press Enter when the code is in your clipboard');
+
+        raw = readFromClipboard();
+        source = 'clipboard';
+
+        if (!raw || raw.trim().length < 50) {
+            tui.warn('Clipboard is empty. Paste the code below, then type EOF on its own line:');
+            console.log('');
+            const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+            const lines = [];
+            while (true) {
+                const line = await new Promise((r) => rl.question('  ', r));
+                if (line === 'EOF') break;
+                lines.push(line);
+            }
+            rl.close();
+            raw = lines.join('\n');
+            source = 'manual paste';
+        }
     }
 
     const code = stripMarkdownFences(raw);
@@ -190,6 +274,7 @@ async function flowPasteAndVerify(ctx, totalSteps, stepOffset) {
 
     if (result.ok) {
         if (ctx.isUpdate) {
+            tui.step(stepOffset + 4, totalSteps, 'Candidate verified; promotion is next');
             tui.success('The candidate passed verification. The existing extractor has not been replaced yet.');
             return { ok: true };
         }
@@ -237,7 +322,8 @@ async function runInteractive(ctx) {
         title: ctx.isUpdate ? 'Pulchowk Events — Update Existing Source' : undefined
     });
 
-    tui.step(1, 7, 'Files written');
+    const updateTotalSteps = ctx.isUpdate ? 8 : 7;
+    tui.step(1, updateTotalSteps, 'Files written');
     console.log('');
     if (ctx.isUpdate) {
         tui.info('  candidate is a temporary extractor file and is not registered as a source');
@@ -252,7 +338,43 @@ async function runInteractive(ctx) {
     tui.success(relPrompt);
     tui.info(`  the prompt for the LLM (${(fs.statSync(ctx.promptPath).size / 1024).toFixed(1)} KB)`);
 
-    tui.step(2, 7, 'Copy the prompt to your clipboard');
+    let stepTotal = 7;
+    let stepOffset = 3;
+    let promptStep = 2;
+    let providerStep = 3;
+    if (ctx.isUpdate) {
+        tui.step(2, 8, 'Choose how to generate the extractor');
+        const transportMode = await tui.selectMenu([
+            {
+                value: 'clipboard',
+                label: 'Clipboard / manual',
+                hint: 'use any supported chat and paste the response here'
+            },
+            {
+                value: 'extension',
+                label: 'DeepSeek Connect extension',
+                hint: process.env.EXTENSION_TOKEN
+                    ? 'send the prompt and receive the response automatically'
+                    : 'requires EXTENSION_TOKEN and the browser extension'
+            }
+        ], { header: 'Choose a response method', defaultValue: 0 });
+
+        if (transportMode === 'extension') {
+            tui.step(3, updateTotalSteps, 'Prepare DeepSeek Connect request');
+            tui.info('The prompt will be sent through the local extension bridge; no clipboard copy is needed.');
+            return flowPasteAndVerify({
+                ...ctx,
+                transportMode,
+                resumeAfterTimeout: ctx.resumeAfterTimeout
+            }, updateTotalSteps, 3);
+        }
+        stepTotal = 8;
+        stepOffset = 4;
+        promptStep = 3;
+        providerStep = 4;
+    }
+
+    tui.step(promptStep, stepTotal, 'Copy the prompt to your clipboard');
     const promptBody = fs.readFileSync(ctx.promptPath, 'utf8');
     const sp1 = tui.spinner('Copying to clipboard...');
     sp1.start();
@@ -261,7 +383,7 @@ async function runInteractive(ctx) {
     sp1.stop(copied ? `Copied ${(promptBody.length / 1024).toFixed(1)} KB to clipboard` : 'Clipboard copy failed', copied);
     if (!copied) { tui.warn('Copy manually from: ' + relPrompt); }
 
-    tui.step(3, 7, 'Choose an LLM and open it');
+    tui.step(providerStep, stepTotal, 'Choose an LLM and open it');
     const provider = await tui.selectMenu(LLM_PROVIDERS, { header: 'Which one?', defaultValue: 0 });
     if (provider !== 'skip') {
         const info = LLM_PROVIDERS.find((p) => p.value === provider);
@@ -275,7 +397,7 @@ async function runInteractive(ctx) {
         tui.info('Skipping browser. Open your own LLM and paste from clipboard.');
     }
 
-    return flowPasteAndVerify({ ...ctx }, 7, 3);
+    return flowPasteAndVerify({ ...ctx, transportMode: 'clipboard' }, stepTotal, stepOffset);
 }
 
 async function runStandalone(name, type) {
@@ -336,6 +458,7 @@ module.exports = {
     looksLikeExtractorCode,
     previewLines,
     runVerify,
+    requestWithExtension,
     LLM_PROVIDERS
 };
 

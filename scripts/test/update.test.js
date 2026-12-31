@@ -12,12 +12,14 @@ test('update options accept an explicit listing URL, notes, and profile mode', (
         'merojob',
         '--url', 'https://merojob.com/category/jobs',
         '--notes', 'Handle the new card layout',
-        '--profile'
+        '--profile',
+        '--resume-after-timeout'
     ]), {
         name: 'merojob',
         url: 'https://merojob.com/category/jobs',
         notes: 'Handle the new card layout',
-        useProfile: true
+        useProfile: true,
+        resumeAfterTimeout: true
     });
 });
 

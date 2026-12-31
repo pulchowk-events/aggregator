@@ -263,7 +263,7 @@ pulchowk-events verify katajaam
 |---|---|
 | `pulchowk-events setup` | Walk a fresh deployment end-to-end (.env, Discord channels, Supabase) |
 | `pulchowk-events add <url> --type <type> [--name <name>]` | Scaffold a scraper source (name is inferred from the URL when omitted) |
-| `pulchowk-events update <name> [--url <url>]` | Refresh an existing scraper with the guided LLM clipboard flow |
+| `pulchowk-events update <name> [--url <url>]` | Refresh a scraper with the clipboard or DeepSeek Connect wizard |
 | `pulchowk-events fix [name]` | Diagnose drift and auto-fix if unambiguous; `fix all` sweeps every source |
 | `pulchowk-events diagnose <name>` | Report broken selectors for one source; `--full` also runs the extractor; `--fix --apply` writes suggested patches |
 | `pulchowk-events verify <name>` | Run one source's extractor against the live site (integration check) |
@@ -278,7 +278,7 @@ pulchowk-events verify katajaam
 
 No shared state, no daemon mode — one command, one process, one task. Set `NO_COLOR=1` to disable ANSI output. `simulate` and `test-send` require `--send` for real webhook messages; data-changing maintenance commands require `--confirm`. The deep dive lives in [`USER_GUIDE.md`](USER_GUIDE.md), [`docs/scrapers.md`](docs/scrapers.md), [`docs/batch.md`](docs/batch.md), and [`docs/operations.md`](docs/operations.md).
 
-Use `pulchowk-events update <name>` when a source's page has changed enough that selector auto-fixing is not sufficient. The command captures fresh page evidence and reuses the guided LLM clipboard flow. It stages the replacement separately, verifies it against the live site, and only then replaces the existing extractor; the old file is kept as a timestamped backup. Pass `--url <listing-url>` to specify the page, or confirm/correct the inferred URL when prompted. The running bot must be restarted to load the new extractor.
+Use `pulchowk-events update <name>` when a source's page has changed enough that selector auto-fixing is not sufficient. The command captures fresh page evidence, then lets you choose the existing clipboard workflow or the DeepSeek Connect browser extension. It stages the replacement separately, verifies it against the live site, and only then replaces the existing extractor; the old file is kept as a timestamped backup. Pass `--url <listing-url>` to specify the page, or confirm/correct the inferred URL when prompted. The running bot must be restarted to load the new extractor.
 
 ## Setup wizard
 
@@ -465,7 +465,7 @@ All commands are guild-scoped to `HOME_GUILD_ID` and require Discord's `ADMINIST
 
 Two independent config layers, both loaded at boot.
 
-**Secrets and deployment identifiers — `.env`** (see [`.env.example`](.env.example)). Bot runtime settings are read via `src/config/env.js` and validated at startup. `EXTENSION_TOKEN` is a batch-CLI-only setting read directly by the batch tools. Key vars:
+**Secrets and deployment identifiers — `.env`** (see [`.env.example`](.env.example)). Bot runtime settings are read via `src/config/env.js` and validated at startup. `EXTENSION_TOKEN` is a CLI-only setting used by batch paste and the scraper update wizard's DeepSeek Connect mode. Key vars:
 
 | Var | Purpose |
 |---|---|
@@ -486,7 +486,7 @@ Two independent config layers, both loaded at boot.
 | `WEBSITE_*_TABLE` | Table name overrides for the website project (`events`, `jobs`, `scholarships` by default) |
 | `BROWSER_EXECUTABLE_PATH` + `BROWSER_USER_DATA_DIR` | Windows-only: real browser + warm profile for Cloudflare/login-required sites |
 | `DEV_MODE` | Blocks live actions when `true`; remove or set `false` in production |
-| `EXTENSION_TOKEN` | Optional batch CLI token for extension-backed LLM prompt transport; not used by the bot runtime |
+| `EXTENSION_TOKEN` | Optional token for batch and scraper-update extension-backed LLM prompt transport; not used by the bot runtime |
 
 **Server-specific non-secrets — `src/config/`.** Emoji IDs and ping role IDs live here so a forker can swap servers by editing three files, not re-running `.env` setup:
 

@@ -57,7 +57,7 @@ const RED = esc('31'), GREEN = esc('32'), YELLOW = esc('33'), CYAN = esc('36');
 function printHelp() {
     const commands = [
         ['add <url>', 'Create a scraper source; --type is required, name defaults from URL'],
-        ['update <name>', 'Refresh an existing scraper with the guided LLM workflow'],
+        ['update <name>', 'Refresh a scraper using clipboard or DeepSeek Connect'],
         ['fix [name|all]', 'Diagnose drift and fix unambiguous selector changes'],
         ['diagnose <name>', 'Inspect selectors; supports --full, --all, --url, --json, --fix, --apply'],
         ['verify <name>', 'Run one scraper against its live site'],
@@ -123,15 +123,17 @@ function printCommandHelp(command) {
             'The legacy positional form <url> <name> <type> is also accepted.'
         ],
         update: [
-            'Usage: pulchowk-events update <name> [--url <listing-url>] [--notes <text>] [--profile]',
+            'Usage: pulchowk-events update <name> [--url <listing-url>] [--notes <text>] [--profile] [--resume-after-timeout]',
             '',
-            'Refresh an existing source using a fresh DOM dump and the LLM clipboard flow.',
+            'Refresh an existing source using a fresh DOM dump and a guided LLM transport.',
             'The existing extractor is replaced only after the candidate passes live verification.',
+            'Choose clipboard/manual or DeepSeek Connect in the interactive wizard.',
             '',
             'Options:',
             '  --url <url>       Listing URL to inspect (inferred from the extractor when omitted)',
             '  --notes <text>    Add site-specific instructions to the LLM prompt',
-            '  --profile         Use the warm Windows browser profile (stop the bot first)'
+            '  --profile         Use the warm Windows browser profile (stop the bot first)',
+            '  --resume-after-timeout  Acknowledge an extension request after confirming its queue is idle'
         ],
         fix: [
             'Usage: pulchowk-events fix [name|all] [--full] [--apply]',

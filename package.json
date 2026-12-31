@@ -29,6 +29,7 @@
     "@supabase/supabase-js": "^2.112.3",
     "axios": "^1.10.0",
     "cors": "^2.8.5",
+    "deepseek-connect": "https://github.com/pulchowk-events/deepseek-connect/archive/f4e609a310c33e8213e1221b8bef90fcacaf708a.tar.gz",
     "discord.js": "^14.15.3",
     "dotenv": "^17.2.0",
     "express": "^5.1.0",
