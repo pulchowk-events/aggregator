@@ -450,9 +450,12 @@ All commands are guild-scoped to `HOME_GUILD_ID` and require Discord's `ADMINIST
 |---|---|
 | `/status` | Pending/posted/skipped counts, autopost tracks, next scrape time |
 | `/health` | Permission check across every configured channel |
+| `/source update <name> [url] [notes]` | Open a private thread, get a fresh LLM prompt, and verify an extractor candidate before replacing the source |
 | `/stats [days]` | Posting volume from the marker files |
 | `/uptime` | Process uptime, memory, version |
 | `/find <query>` | Search pending/posted/skipped/archived items by title |
+
+Source-failure alerts are grouped into one digest after each scrape run. Each entry includes its failure streak, classifier verdict, and a verdict-specific next step. For listing/detail DOM drift, `/source update <name>` creates a private thread with fresh page evidence attached as a prompt. Choose manual prompt/upload or DeepSeek Connect; the candidate runs with the bot process permissions, is live-verified, and only replaces the extractor if it returns items with an `ok` verdict. The existing extractor is backed up, and the bot must be restarted to load the update.
 | `/backup` | Download the current `cache.json` |
 | `/clear-skipped` | Empty the in-memory skipped list |
 | `/dedupe [channel] [limit]` | Scan live channels for duplicate messages and remove extras |

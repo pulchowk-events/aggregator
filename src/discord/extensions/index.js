@@ -29,6 +29,7 @@ const dedupe = require('./dedupe');
 const undoEdit = require('./undo-edit');
 const cleanup = require('./cleanup');
 const adminToggles = require('./admin-toggles');
+const sourceManagement = require('./source-management');
 const { sequencedPostPublish } = require('./autopublish');
 const { attachWatchdog } = require('./watchdog');
 const { auditLog } = require('../../core/auditLogger');
@@ -40,7 +41,8 @@ const EXT_DEFINITIONS = [
     ...dedupe.definitions,
     ...undoEdit.definitions,
     ...cleanup.definitions,
-    ...adminToggles.definitions
+    ...adminToggles.definitions,
+    ...sourceManagement.definitions
 ];
 
 const EXT_HANDLERS = {
@@ -49,7 +51,8 @@ const EXT_HANDLERS = {
     ...dedupe.handlers,
     ...undoEdit.handlers,
     ...cleanup.handlers,
-    ...adminToggles.handlers
+    ...adminToggles.handlers,
+    ...sourceManagement.handlers
 };
 
 const EXT_MODAL_HANDLERS = {
@@ -245,6 +248,7 @@ function attachExtensions(bot) {
     attachInteractionRouter(bot);
     attachPostHooks(bot);
     attachBlacklistFilter(bot);
+    sourceManagement.attachSourceManagement(bot);
     attachWatchdog(bot);
     registerExtensionCommands(bot);
 

@@ -544,6 +544,12 @@ Both modes test the LLM result as a temporary candidate. The existing extractor 
 
 The listing URL is inferred from the existing extractor when possible. The command asks you to confirm or correct that URL; pass `--url` to provide it directly. `--profile` uses the warm Windows browser profile and requires the bot/browser using that profile to be stopped. If an extension request times out with an uncertain result, confirm the extension queue is idle before rerunning with `--resume-after-timeout`; this only clears the local request guard.
 
+### Updating a source from Discord
+
+Administrators can use `/source update <name>` from a guild text channel. Add the optional `url` if the listing URL cannot be inferred, `notes` to add instructions for the LLM, and choose `transport` to select manual prompt/upload or DeepSeek Connect. The bot opens a private thread for the initiating administrator and attaches a fresh prompt containing live listing/detail evidence. Manual mode accepts the complete CommonJS extractor as a `.js` or `.txt` attachment (up to 256 KB), or pasted code if it fits in one Discord message. DeepSeek Connect requires the existing extension transport to be available to the bot process (Node.js 22+ and `EXTENSION_TOKEN`); if it is unavailable, the private thread remains open for manual upload.
+
+The candidate is executed by the existing live verifier with the bot process permissions. Only submit code you trust. A candidate is promoted only when verification returns an `ok` verdict with at least one item; failed candidates leave the installed extractor unchanged and can be revised in the same thread. Successful updates keep a timestamped backup, archive the thread, and require a bot restart. A source may have only one active Discord update thread, and the session expires after 24 hours.
+
 **Find the origin.** The extractor file's first commit identifies which repair path applies:
 
 ```bash
