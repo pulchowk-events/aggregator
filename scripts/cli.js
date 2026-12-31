@@ -57,6 +57,7 @@ const RED = esc('31'), GREEN = esc('32'), YELLOW = esc('33'), CYAN = esc('36');
 function printHelp() {
     const commands = [
         ['add <url>', 'Create a scraper source; --type is required, name defaults from URL'],
+        ['update <name>', 'Refresh an existing scraper with the guided LLM workflow'],
         ['fix [name|all]', 'Diagnose drift and fix unambiguous selector changes'],
         ['diagnose <name>', 'Inspect selectors; supports --full, --all, --url, --json, --fix, --apply'],
         ['verify <name>', 'Run one scraper against its live site'],
@@ -120,6 +121,17 @@ function printCommandHelp(command) {
             '  --no-interactive    Skip the guided LLM handoff after scaffolding',
             '',
             'The legacy positional form <url> <name> <type> is also accepted.'
+        ],
+        update: [
+            'Usage: pulchowk-events update <name> [--url <listing-url>] [--notes <text>] [--profile]',
+            '',
+            'Refresh an existing source using a fresh DOM dump and the LLM clipboard flow.',
+            'The existing extractor is replaced only after the candidate passes live verification.',
+            '',
+            'Options:',
+            '  --url <url>       Listing URL to inspect (inferred from the extractor when omitted)',
+            '  --notes <text>    Add site-specific instructions to the LLM prompt',
+            '  --profile         Use the warm Windows browser profile (stop the bot first)'
         ],
         fix: [
             'Usage: pulchowk-events fix [name|all] [--full] [--apply]',
@@ -403,6 +415,14 @@ function cmdAdd(args) {
     return runScript('wizard/index.js', [url, name, type, ...wizardArgs]);
 }
 
+function cmdUpdate(args) {
+    if (args.includes('-h') || args.includes('--help')) {
+        printCommandHelp('update');
+        return 0;
+    }
+    return runScript('wizard/update.js', args);
+}
+
 function cmdFix(args) {
     if (args.includes('-h') || args.includes('--help')) {
         printCommandHelp('fix');
@@ -477,6 +497,7 @@ function main() {
 
     switch (command) {
         case 'add':      return cmdAdd(rest);
+        case 'update':   return cmdUpdate(rest);
         case 'fix':      return cmdFix(rest);
         case 'diagnose': return cmdDiagnose(rest);
         case 'verify':   return cmdVerify(rest);
