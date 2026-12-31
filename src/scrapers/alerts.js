@@ -53,17 +53,17 @@ function getCooldownMs(bot) {
 function describeVerdict(verdict) {
     switch (verdict.status) {
         case 'blocked':
-            return 'site looks blocked (captcha / cloudflare / access denied) — headless browser may need a real profile or proxy';
+            return 'The site returned a CAPTCHA, Cloudflare, or access-denied page. Check browser access/profile first; changing selectors will not fix a block.';
         case 'dom_drift_listing':
-            return 'listing selectors matched nothing — the site likely changed its DOM; update extractors/<type>/<name>.js listing selectors';
+            return 'Listing selectors matched nothing. Inspect the current listing cards, then use `/source update <name>` (or `pulchowk-events update <name>`) to capture fresh evidence and verify a replacement.';
         case 'dom_drift_detail':
-            return 'detail-page title extraction failed on every listing link — update extractors/<type>/<name>.js detail title selectors';
+            return 'Detail pages loaded but title extraction failed. Inspect the current detail-page title and field markup, then update and verify the detail selectors with `/source update <name>`.';
         case 'empty':
-            return 'listing yielded links but every detail page produced zero items — either the site is genuinely empty, or extraction broke in a way the classifier did not catch';
+            return 'Listing links were found but no job/event items were extracted. First confirm the site currently has active postings; if it does, inspect detail-page extraction and use `/source update <name>`. If it is genuinely empty, no code change is needed.';
         case 'parse_failed':
-            return 'listing yielded links but no detail was successfully scraped — check the extractor for a runtime error';
+            return 'Extraction threw or could not parse detail pages. Run `pulchowk-events verify <name>` to see the error, then inspect the failing extractor logic or use `/source update <name>` for fresh evidence.';
         case 'extractor_not_implemented':
-            return 'no real extractor file exists for this source (only a stub); either delete the source wrapper or implement the extractor';
+            return 'No working extractor is installed. Implement one for this source; do not remove its wrapper unless the source is intentionally being retired.';
         default:
             return `classifier returned unrecognized status "${verdict.status}"`;
     }
@@ -73,7 +73,7 @@ function describeVerdict(verdict) {
 // crossed the threshold and the cooldown window has elapsed.
 //
 // Returns { fired: boolean, reason?: string, streak: number }.
-async function recordOutcome(bot, source, type, verdict, meta = {}) {
+async function recordOutcome(bot, source, type, verdict, meta = {}, { deferDelivery = false } = {}) {
     const state = ensureAlertState(bot);
     const prev = state[source] || { consecutiveFailures: 0, lastAlertAt: null };
 
@@ -105,22 +105,38 @@ async function recordOutcome(bot, source, type, verdict, meta = {}) {
     bot.saveCache();
 
     const reason = describeVerdict(verdict);
-    const metaStr = meta && Object.keys(meta).length > 0
-        ? ` (${JSON.stringify(meta).slice(0, 200)})`
-        : '';
-
     // Always audit — regardless of whether the Discord send succeeds.
     auditLog('source_alert', `Source "${source}" (${type}) failed ${streak} scrapes in a row — ${reason}`, {
         source, type, streak, threshold, verdict, meta
     }, 'error');
 
-    // Best-effort Discord delivery.
-    await deliverAlert(bot, source, type, streak, threshold, reason, metaStr, verdict);
+    const alert = { source, type, streak, threshold, reason, meta, verdict };
+    if (!deferDelivery) await deliverAlertDigest(bot, [alert]);
 
-    return { fired: true, streak };
+    return { fired: true, streak, alert };
 }
 
-async function deliverAlert(bot, source, type, streak, threshold, reason, metaStr, verdict) {
+function formatAlertDigest(alerts, roleId = null) {
+    const pingPrefix = roleId ? `<@&${roleId}> ` : '';
+    const heading = `🚨 **Source failure alert digest — ${alerts.length} source${alerts.length === 1 ? '' : 's'}**`;
+    const entries = alerts.map((alert, index) => {
+        const metaText = alert.meta && Object.keys(alert.meta).length > 0
+            ? ` — ${JSON.stringify(alert.meta).slice(0, 200)}`
+            : '';
+        const errorText = alert.verdict.errorMessage
+            ? `\n   Error: ${String(alert.verdict.errorMessage).replace(/\s+/g, ' ').slice(0, 200)}`
+            : '';
+        return [
+            `${index + 1}. **${alert.source}** (${alert.type}) — **${alert.streak}** consecutive failures (threshold ${alert.threshold})`,
+            `   Verdict: \`${alert.verdict.status}\`${metaText}`,
+            `   Next step: ${alert.reason}${errorText}`
+        ].join('\n');
+    });
+    return `${pingPrefix}${heading}\n${entries.join('\n\n')}`;
+}
+
+async function deliverAlertDigest(bot, alerts) {
+    if (!alerts.length) return;
     // DEV_MODE: skip ONLY the Discord post. recordOutcome has already updated the streak,
     // lastAlertAt and cache and written the source_alert audit entry before calling this.
     if (require('../core/devMode').noteBlocked('deliverAlert')) return;
@@ -132,31 +148,34 @@ async function deliverAlert(bot, source, type, streak, threshold, reason, metaSt
     const roleId = normalizeRoleId(env.ALERTS_PING_ROLE_ID);
 
     if (!channelId) {
-        console.warn(`⚠️ [alerts] ALERTS_CHANNEL_ID not set — source alert for "${source}" logged to audit only.`);
+        console.warn(`⚠️ [alerts] ALERTS_CHANNEL_ID not set — ${alerts.length} source alert(s) logged to audit only.`);
         return;
     }
 
-    const pingPrefix = roleId ? `<@&${roleId}> ` : '';
-    const title = `${pingPrefix}🚨 **Source failure alert**`;
-    const body = [
-        title,
-        `Source: **${source}** (${type})`,
-        `Consecutive failures: **${streak}** (threshold ${threshold})`,
-        `Why: ${reason}`,
-        `Verdict: \`${verdict.status}\`${metaStr}`
-    ].join('\n');
+    const body = formatAlertDigest(alerts, roleId);
+    const allowedMentions = roleId ? { roles: [roleId] } : { parse: [] };
 
     try {
         const channel = await bot.client.channels.fetch(channelId);
         if (!channel) {
-            console.warn(`⚠️ [alerts] ALERTS_CHANNEL_ID ${channelId} not found — alert not delivered.`);
+            console.warn(`⚠️ [alerts] ALERTS_CHANNEL_ID ${channelId} not found — digest not delivered.`);
             return;
         }
-        await channel.send({ content: body.slice(0, 2000) });
+        if (body.length <= 1900) {
+            await channel.send({ content: body, allowedMentions });
+        } else {
+            const { AttachmentBuilder } = require('discord.js');
+            const summary = `${roleId ? `<@&${roleId}> ` : ''}🚨 **Source failure alert digest — ${alerts.length} sources**. Full diagnosis and repair steps attached.`;
+            await channel.send({
+                content: summary,
+                files: [new AttachmentBuilder(Buffer.from(body, 'utf8'), { name: 'source-failure-digest.txt' })],
+                allowedMentions
+            });
+        }
     } catch (error) {
-        console.error('❌ [alerts] Failed to deliver source alert to Discord:', error.message);
-        auditLog('source_alert_delivery_error', `Failed to deliver source alert for "${source}" to Discord: ${error.message}`, {
-            source, type, channelId, errorMessage: error.message, errorCode: error.code || null
+        console.error('❌ [alerts] Failed to deliver source alert digest to Discord:', error.message);
+        auditLog('source_alert_delivery_error', `Failed to deliver source alert digest to Discord: ${error.message}`, {
+            sources: alerts.map((alert) => alert.source), channelId, errorMessage: error.message, errorCode: error.code || null
         }, 'error');
     }
 }
@@ -174,6 +193,8 @@ function getAlertSnapshot(bot) {
 
 module.exports = {
     recordOutcome,
+    deliverAlertDigest,
+    formatAlertDigest,
     getAlertSnapshot,
     describeVerdict
 };

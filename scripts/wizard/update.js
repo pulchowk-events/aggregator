@@ -166,16 +166,9 @@ function writeCandidatePrompt({ sourceName, type, url, listing, detail, detected
     return `${updateContext}\n\n${buildPrompt({ name: sourceName, type, url, listing, detail, detected })}`;
 }
 
-async function runUpdate(options) {
-    const source = findExistingSource(options.name);
-    const extractorSource = fs.readFileSync(source.extractorPath, 'utf8');
-    const url = await chooseUrl(options, extractorSource);
-    if (!process.stdin.isTTY || !process.stdout.isTTY) {
-        throw new Error('The guided update requires an interactive terminal for the clipboard handoff.');
-    }
-
+function createCandidate(source) {
     const candidateId = `${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
-    const candidate = {
+    return {
         name: source.name,
         type: source.type,
         extractorPath: path.join(
@@ -187,6 +180,54 @@ async function runUpdate(options) {
             `.${source.name}.update-${candidateId}.md`
         )
     };
+}
+
+async function prepareUpdateCandidate({ name, url, notes = null, useProfile = false, source = null }) {
+    const existingSource = source || findExistingSource(name);
+    if (!url) throw new Error('A listing URL is required to prepare an update prompt.');
+    const listingUrl = validateUrl(url);
+    const candidate = createCandidate(existingSource);
+
+    try {
+        console.log(`\nCapturing fresh page evidence for ${existingSource.name} (${existingSource.type})...`);
+        const listing = await captureListing(listingUrl, useProfile);
+        const detail = await captureDetail(listing, listingUrl, useProfile);
+        const detected = detectSiteType(listing, detail);
+
+        fs.writeFileSync(candidate.extractorPath, extractorStub(existingSource.name, existingSource.type, detected));
+        fs.writeFileSync(candidate.promptPath, writeCandidatePrompt({
+            sourceName: existingSource.name,
+            type: existingSource.type,
+            url: listingUrl,
+            listing,
+            detail,
+            detected,
+            notes
+        }));
+        return { source: existingSource, url: listingUrl, candidate };
+    } catch (error) {
+        cleanupCandidateFiles(candidate);
+        throw error;
+    } finally {
+        await closeBrowser();
+    }
+}
+
+async function runUpdate(options) {
+    const source = findExistingSource(options.name);
+    const extractorSource = fs.readFileSync(source.extractorPath, 'utf8');
+    const url = await chooseUrl(options, extractorSource);
+    if (!process.stdin.isTTY || !process.stdout.isTTY) {
+        throw new Error('The guided update requires an interactive terminal for the clipboard handoff.');
+    }
+
+    const { candidate } = await prepareUpdateCandidate({
+        name: source.name,
+        source,
+        url,
+        notes: options.notes,
+        useProfile: options.useProfile
+    });
     process.once('exit', () => {
         try {
             cleanupCandidateFiles(candidate);
@@ -196,23 +237,6 @@ async function runUpdate(options) {
     });
 
     try {
-        console.log(`\nCapturing fresh page evidence for ${source.name} (${source.type})...`);
-        const listing = await captureListing(url, options.useProfile);
-        const detail = await captureDetail(listing, url, options.useProfile);
-        const detected = detectSiteType(listing, detail);
-        await closeBrowser();
-
-        fs.writeFileSync(candidate.extractorPath, extractorStub(source.name, source.type, detected));
-        fs.writeFileSync(candidate.promptPath, writeCandidatePrompt({
-            sourceName: source.name,
-            type: source.type,
-            url,
-            listing,
-            detail,
-            detected,
-            notes: options.notes
-        }));
-
         const result = await runOrFallback({
             ...candidate,
             url,
@@ -233,15 +257,18 @@ async function runUpdate(options) {
         console.log('  Restart the bot to load the updated extractor.');
         return 0;
     } finally {
-        try {
-            await closeBrowser();
-        } finally {
-            cleanupCandidateFiles(candidate);
-        }
+        cleanupCandidateFiles(candidate);
     }
 }
 
-module.exports = { parseArgs, findExistingSource, promoteCandidate, runUpdate };
+module.exports = {
+    parseArgs,
+    findExistingSource,
+    promoteCandidate,
+    prepareUpdateCandidate,
+    cleanupCandidateFiles,
+    runUpdate
+};
 
 if (require.main === module) {
     let options;

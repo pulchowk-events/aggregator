@@ -23,7 +23,7 @@
 
 const { getAllSources, listSources } = require('./registry');
 const { classifyOutcome } = require('./diagnostics');
-const { recordOutcome } = require('./alerts');
+const { recordOutcome, deliverAlertDigest } = require('./alerts');
 const { normalizeJobToEventShape, normalizeScholarshipToEventShape } = require('../core/shape');
 const { auditLog } = require('../core/auditLogger');
 const ui = require('../core/ui');
@@ -99,6 +99,7 @@ async function scrapeAll(bot, { sites = 'all', type = null, progress = null } = 
     });
 
     const withPage = require('./browser').withPage;
+    const pendingAlerts = [];
 
     // Run in parallel. Each task resolves to a structured per-source
     // result — no raw throws escape (allSettled + try/catch inside).
@@ -113,10 +114,11 @@ async function scrapeAll(bot, { sites = 'all', type = null, progress = null } = 
 
             // Alert subsystem — never throws; audit + Discord is handled inside.
             try {
-                await recordOutcome(bot, src.name, src.type, verdict, {
+                const outcome = await recordOutcome(bot, src.name, src.type, verdict, {
                     itemCount: items.length,
                     durationMs: Date.now() - sourceStart
-                });
+                }, { deferDelivery: true });
+                if (outcome.fired) pendingAlerts.push(outcome.alert);
             } catch (alertError) {
                 console.error(`❌ [scrapeAll] Alert recording failed for "${src.name}":`, alertError.message);
             }
@@ -146,10 +148,11 @@ async function scrapeAll(bot, { sites = 'all', type = null, progress = null } = 
 
             // Even a throw is a failure signal for the alert subsystem.
             try {
-                await recordOutcome(bot, src.name, src.type, {
+                const outcome = await recordOutcome(bot, src.name, src.type, {
                     status: 'parse_failed',
                     errorMessage: error.message
-                }, { threw: true });
+                }, { threw: true }, { deferDelivery: true });
+                if (outcome.fired) pendingAlerts.push(outcome.alert);
             } catch (alertError) {
                 console.error(`❌ [scrapeAll] Alert recording failed for "${src.name}":`, alertError.message);
             }
@@ -171,6 +174,13 @@ async function scrapeAll(bot, { sites = 'all', type = null, progress = null } = 
     });
 
     const settled = await Promise.allSettled(tasks);
+    if (pendingAlerts.length > 0) {
+        try {
+            await deliverAlertDigest(bot, pendingAlerts);
+        } catch (alertError) {
+            console.error('❌ [scrapeAll] Alert digest delivery failed:', alertError.message);
+        }
+    }
 
     // Aggregate.
     const perSource = {};

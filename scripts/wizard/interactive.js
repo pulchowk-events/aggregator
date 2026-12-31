@@ -86,6 +86,12 @@ function previewLines(src, n = 4) {
 function runVerify(name, candidatePath) {
     return new Promise((resolve) => {
         let output = '';
+        let finished = false;
+        const finish = (result) => {
+            if (finished) return;
+            finished = true;
+            resolve(result);
+        };
         const args = [path.join(REPO, 'scripts', 'verify-source.js'), name];
         if (candidatePath) args.push('--candidate', candidatePath);
         const child = spawn('node', args, {
@@ -103,7 +109,11 @@ function runVerify(name, candidatePath) {
             const itemCount = itemsMatch ? parseInt(itemsMatch[1], 10) : 0;
             const verdict = verdictMatch ? verdictMatch[1] : null;
             const ok = code === 0 && verdict === 'ok' && itemCount > 0;
-            resolve({ code, ok, itemCount, verdict });
+            finish({ code, ok, itemCount, verdict, output });
+        });
+        child.on('error', (error) => {
+            output += `\nVerifier could not start: ${error.message}`;
+            finish({ code: 1, ok: false, itemCount: 0, verdict: null, output });
         });
     });
 }
