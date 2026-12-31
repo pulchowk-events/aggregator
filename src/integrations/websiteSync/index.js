@@ -7,6 +7,7 @@ const cron = require('node-cron');
 const env = require('../../config/env');
 const engine = require('./engine');
 const clubsSync = require('./clubs');
+const redirects = require('./redirects');
 const { commands, handleCommand } = require('./commands');
 
 function attachHooks(bot) {
@@ -87,6 +88,7 @@ function attach(bot) {
         isConfigured: engine.isConfigured,
         syncNow: (opts) => engine.syncWebsite(bot, opts),
         health: () => engine.checkWebsiteSyncHealth(bot),
+        ensureRedirectUrl: (event) => redirects.ensureRedirectUrl(bot, event),
         getMode: () => ({ dryRun: engine.DRY_RUN, eventsTable: engine.WEBSITE_TABLE, jobsTable: engine.JOBS_SYNC_ENABLED ? engine.WEBSITE_JOBS_TABLE : null, scholarshipsTable: engine.SCHOLARSHIPS_SYNC_ENABLED ? engine.WEBSITE_SCHOLARSHIPS_TABLE : null, clubsTable: clubsSync.isEnabled() ? clubsSync.clubsTableName() : null, clubPostsTable: clubsSync.isEnabled() ? clubsSync.clubPostsTableName() : null, enabled: engine.isEnabled() })
     };
 

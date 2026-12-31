@@ -320,6 +320,8 @@ The rule: **handlers don't loop, don't dedupe, don't post directly, don't write 
 
 The rule: **integrations fail loudly, never crash the bot.** Every Supabase call is wrapped in try/catch. Every batch failure is logged with the failed batch and retried on the next tick. The bot functions exactly as if there were no Supabase configured — the integrations are pure upside.
 
+The website sync integration also exposes `bot.websiteSync.ensureRedirectUrl(item)` to `posting/post.js`. A live announcement uses the returned URL only after the durable redirect row is upserted; disabled or failed integration leaves the announcement's original direct URL intact. Redirect rows are separate from listing sync and are not pruned with expired listings.
+
 Integrations wrap `bot.markEventPosted` (not `core/cache.js::markEventPosted` directly) so their cache-mutation observer sees every mark regardless of which layer invoked it. Same reasoning as the post hook: wrap the bot-instance method, so all callers benefit, not just those that happen to import the raw function.
 
 Both integration files print styled status lines via `core/ui.js` (banner, `resultRow`, summary) so the operator sees sync outcomes in the same visual language as scrapes and posts.

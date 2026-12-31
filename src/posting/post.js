@@ -88,6 +88,28 @@ function resolveChannelId(bot, categoryKey, mode) {
     return mode === 'main' ? cat.main : cat.test;
 }
 
+async function buildPostMessage(bot, event, pingMention, mode) {
+    let redirectUrl = null;
+    const websiteSync = bot && bot.websiteSync;
+    if (mode === 'main' && websiteSync && typeof websiteSync.ensureRedirectUrl === 'function') {
+        try {
+            redirectUrl = await websiteSync.ensureRedirectUrl(event);
+        } catch (error) {
+            const errorMessage = error && error.message ? error.message : String(error);
+            console.error(`⚠️ [websiteRedirect] Failed to prepare a website link for "${event.title || '(untitled)'}": ${errorMessage}`);
+            auditLog('website_redirect_fallback', 'Using the direct link because the redirect integration failed', {
+                eventId: event.id || null,
+                title: event.title || null,
+                itemType: event.itemType || 'event',
+                reason: 'redirect_integration_failed',
+                error: errorMessage
+            }, 'warn');
+        }
+    }
+    const postEvent = redirectUrl ? { ...event, registrationUrl: redirectUrl } : event;
+    return buildPostContent(postEvent, pingMention);
+}
+
 // Main entry point.
 //
 // Returns one of:
@@ -221,7 +243,9 @@ async function _postEventToCategoryInner(bot, event, mode, categoryKeyOverride =
         const pingMention = shouldPing ? getPingMention(categoryKey) : null;
 
         // ---------- Render the message ----------
-        const message = buildPostContent(event, pingMention);
+        markers.heartbeat(dedupKey, channelId);
+        const message = await buildPostMessage(bot, event, pingMention, mode);
+        markers.heartbeat(dedupKey, channelId);
 
         // ---------- Image fetch (with heartbeat refreshes) ----------
         // Refreshes the marker's heartbeatAt right before and after the
@@ -371,4 +395,4 @@ async function postEventToCategory(bot, event, mode, categoryKeyOverride = null,
     return result;
 }
 
-module.exports = { postEventToCategory, isCategoryPaused, resolveChannelId };
+module.exports = { postEventToCategory, isCategoryPaused, resolveChannelId, buildPostMessage };
