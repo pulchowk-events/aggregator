@@ -22,7 +22,7 @@ Operator guide for the Instagram club pipeline: login, scraping, classification,
 
 A logged-in browser session reads recent posts from a list of club Instagram accounts. Each caption is classified, and rule-based extraction pulls out date, time, deadline, location, price, registration link, mode, organizer, audience and prize.
 
-Fetched posts are posted to `CLUBS_CHANNEL_ID` as plain webhook messages (one bot-owned webhook per club) and queued in `/pending` as `ig_<shortcode>` items with source `instagram-<handle>`. A human reviews each pending item and posts it through the normal pipeline.
+Fetched posts are posted to the configured club destination as plain webhook messages (one bot-owned webhook per club) and queued in `/pending` as `ig_<shortcode>` items with source `instagram-<handle>`. A human reviews each pending item and posts it through the normal pipeline. When `/autopublish` is enabled, new club-channel posts also run through the same dedupe-then-crosspost flow used by events and jobs.
 
 Pending items pass through the same marker and audit chokepoints as every other source. Fields that cannot be read are left empty and flagged, never invented. Recruitment and stale posts are tagged, never dropped.
 
@@ -41,7 +41,7 @@ scheduler tick -> extractor (puppeteer) -> classifier -> fields -> enrichment ->
 | Fields | `src/scrapers/lib/insta-fields.js` | Pure rule-based extraction. No I/O. ASCII-only source. |
 | Posting | `src/posting/socialPost.js` (facade) over `socialPaths`, `socialClubs`, `socialFormat`, `socialImage`, `socialPostsStore`, `socialBridge` | Posts plain webhook messages with a randomized title emoji, formats the caption for Discord, stores posts in `data/instagram/posts.json`. |
 | Bridge | `src/posting/socialBridge.js` | `buildEventFromPost` turns a post plus its fields into a pending item (caption hints win, fields fill nulls). `queueItem` handles link dedup. |
-| Scheduler | `src/posting/socialSchedule.js` | node-cron tick, one due club per minute. Gated by `IG_SCHEDULER`. Simulate with `scripts/insta-schedule-sim.js`. |
+| Scheduler | `src/posting/socialSchedule.js` | node-cron tick, one due club per minute. `IG_SCHEDULER` is the fallback; admins can enable/disable it and set the profile interval with `/club settings`. Simulate with `scripts/insta-schedule-sim.js`. |
 | Enrichment | `src/posting/socialEnrich.js` | Fetches og metadata for post links (SSRF-guarded, cached). Denylist covers forms and doc hosts (forms.gle, docs.google.com, linktr.ee) and URL shorteners. Gated by `IG_ENRICH`; `IG_ENRICH=0` is the kill switch. |
 
 ### Fields
@@ -90,17 +90,17 @@ If a new post carries the same registration link as a pending Instagram item, on
 | Variable | Meaning |
 |---|---|
 | `IG_SOCIAL_ENABLED` | Registry gate for the Instagram source type in `src/scrapers/registry.js`. |
-| `IG_SCHEDULER` | Turns the scheduled fetch on or off. Off by default. |
-| `IG_MIN_INTERVAL_HOURS` | Minimum hours between fetches of the same profile. |
+| `IG_SCHEDULER` | Fallback scheduled-fetch setting. Off by default; `/club settings scheduler` persists an admin override. |
+| `IG_MIN_INTERVAL_HOURS` | Fallback minimum hours between fetches of the same profile. Admin override is 24–720 hours. |
 | `IG_SINCE_HOURS` | Look-back window for new posts on each fetch. |
 | `IG_MAX_PROFILES_PER_RUN` | Cap on profiles fetched in one scheduler run. |
 | `IG_ENRICH` | Turns the enrichment step on or off. `0` is the kill switch. |
 | `IG_ENRICH_CACHE` | Overrides the path of the enrichment cache file. |
 | `IG_ONLY_CLUB` | Internal. Limits fetching to one club handle. Used by `/club` and the extractor for single-club runs and testing. |
-| `CLUBS_CHANNEL_ID` | Discord channel for club posts. |
+| `CLUBS_CHANNEL_ID` | Default Discord channel for club posts. `/club settings channel` can persist a runtime override. |
 | `CLUBS_MAX_AGE_HOURS` | Maximum post age, in hours, for a post to be posted. |
 | `CLUBS_FORCE_REPOST` | When true, posts already marked as posted may be posted again. |
-| `ADMIN_USER_IDS` | Comma-separated Discord user IDs allowed to run `/insta-login`. |
+| `ADMIN_USER_IDS` | Comma-separated Discord user IDs allowed to run `/insta-login` and `/club`. |
 | `PUPPETEER_EXECUTABLE_PATH` | Browser binary for the login script (Linux path; the bot runs in WSL). |
 
 ## Commands
@@ -113,8 +113,12 @@ All commands are guild-scoped to `HOME_GUILD_ID`.
 | `/club add <handle>` | Add a club account to the watch list. |
 | `/club remove <handle>` | Remove a club account. |
 | `/club list` | Show watched clubs. |
-| `/club fetch <handle>` | Fetch a club's recent posts now and queue new items. |
+| `/club fetch [username]` | Fetch all enabled clubs or one selected club immediately. |
 | `/club refresh` | Refresh club data. See [Open items](#open-items). |
+| `/club settings status` | Show scheduler, interval, destination and autopublish state. |
+| `/club settings scheduler` | Turn scheduled fetches on/off and set a safe 24–720 hour profile interval. |
+| `/club settings channel` / `reset-channel` | Set a runtime destination or return to `CLUBS_CHANNEL_ID`. |
+| `/autopublish on/off/status` | Auto-crosspost club posts as well as other new live posts after dedupe. |
 
 ## Data files
 
@@ -186,7 +190,7 @@ Live check:
 
 ## Enabling the scheduler by default
 
-`IG_SCHEDULER` ships off. After live verification (login, one successful `/club fetch`, items reviewed in `/pending`), change the default to on in `src/config/env.js`.
+`IG_SCHEDULER` ships off as the deployment fallback. After verifying login and a successful `/club fetch`, an admin can enable it without a restart or code edit using `/club settings scheduler enabled:true interval_hours:24`. The chosen value persists in bot settings and overrides the environment fallback; `/club settings scheduler enabled:false` stops it.
 
 ## Open items
 

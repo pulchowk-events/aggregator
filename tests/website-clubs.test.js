@@ -276,6 +276,18 @@ test('upsertClubPost: upsert only, never selects or deletes, idempotent', () => 
     assert.deepEqual(await h.clubs.upsertClubPost(null), { ok: false, reason: 'invalid_row' });
 }));
 
+test('upsertClubPosts: batches rows, revalidates once, and never prunes history', () => run({}, async (h) => {
+    const rows = ['A', 'B', 'C', 'D', 'E'].map((sc) => h.clubs.postToRow(REC(), sc, CLUB, {}));
+    const result = await h.clubs.upsertClubPosts(rows);
+
+    assert.equal(result.ok, true);
+    assert.equal(result.syncedCount, 5);
+    assert.deepEqual(h.fake.calls.upsert.map((call) => call.count), [2, 2, 1]);
+    assert.ok(h.fake.calls.upsert.every((call) => call.table === POSTS && call.onConflict === 'id'));
+    assert.equal(h.fake.calls.delete.length, 0);
+    assert.equal(h.fetches.length, 1);
+}));
+
 // ------------------------------------------------------------ prune guards
 test('prune guard: empty eligible set aborts, nothing deleted', () => run({}, async (h) => {
     h.fake.seed(POSTS, rowsOf(1, 3));

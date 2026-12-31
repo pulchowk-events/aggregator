@@ -51,25 +51,27 @@ async function tryCrosspost(bot, channelId, message, auditContext = {}) {
     }
 }
 
-// The post-hook sequence. Called from extensions/index.js after
-// postEventToCategory succeeds, for LIVE mode only.
-async function sequencedPostPublish(bot, event, mode, categoryKey, channelId) {
+// The post-hook sequence. Called after a live post; club webhook posts can
+// supply their exact message to avoid racing another channel send.
+async function sequencedPostPublish(bot, event, mode, categoryKey, channelId, postedMessage = null) {
     if (mode !== 'main') return { published: false, reason: 'not_live_mode' };
     if (!isAutopublishEnabled(bot)) return { published: false, reason: 'disabled' };
     if (require('../../core/devMode').noteBlocked('sequencedPostPublish')) return { published: false, reason: 'dev_mode' };
     if (!channelId) return { published: false, reason: 'no_channel' };
 
-    // Step 1: fetch the newest message on the channel — that should be the
-    // one we just sent, since postEventToCategory serializes per channel.
-    let newMessageId = null;
-    let newMessage = null;
-    try {
-        const channel = await bot.client.channels.fetch(channelId);
-        const recent = await channel.messages.fetch({ limit: 1 });
-        newMessage = recent.first();
-        newMessageId = newMessage ? newMessage.id : null;
-    } catch (error) {
-        return { published: false, reason: 'fetch_failed', error: error.message };
+    // Event posts are serialized per channel. Club posts pass their sent
+    // message directly because webhook sends do not share that lock.
+    let newMessageId = postedMessage && postedMessage.id;
+    let newMessage = postedMessage;
+    if (!newMessageId) {
+        try {
+            const channel = await bot.client.channels.fetch(channelId);
+            const recent = await channel.messages.fetch({ limit: 1 });
+            newMessage = recent.first();
+            newMessageId = newMessage ? newMessage.id : null;
+        } catch (error) {
+            return { published: false, reason: 'fetch_failed', error: error.message };
+        }
     }
     if (!newMessageId) return { published: false, reason: 'no_message_found' };
 

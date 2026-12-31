@@ -1,5 +1,5 @@
 // src/integrations/websiteSync/clubsOps.js
-// Clubs feed operations: Discord-post hook, backfill, orphan-file cleanup, club takedown.
+// Clubs feed operations: Discord-post hook, backfill, reconciliation, cleanup, and takedown.
 // Everything is gated by WEBSITE_CLUBS_SYNC_ENABLED (via clubs.js) and every live write goes
 // through the target-host guard (clubImages.checkHost). Single posts are UPSERT ONLY, never pruned.
 'use strict';
@@ -8,7 +8,8 @@ const engine = require('./engine');
 const devMode = require('../../core/devMode');
 const { auditLog } = require('../../core/auditLogger');
 const sf = require('../../posting/socialFormat');
-const { normUser } = require('../../posting/socialClubs');
+const { normUser, clubsStore } = require('../../posting/socialClubs');
+const { postsStore } = require('../../posting/socialPostsStore');
 const clubs = require('./clubs');
 const images = require('./clubImages');
 
@@ -103,13 +104,22 @@ function loadRecs(raw) {
     return out;
 }
 
-// Clubs first (FK), then posts one by one (upsert only, no prune), one revalidation at the end.
+// Clubs first (FK), then batched post upserts (no prune), one revalidation at the end.
 async function backfill(recs, opts) {
     const o = opts || {};
-    const out = { posts: 0, dry: 0, failed: 0, skipped: 0, aborted: null, clubsResult: null };
+    const out = { posts: 0, dry: 0, failed: 0, skipped: 0, aborted: null, clubsResult: null, errors: [] };
     const clubMap = {}; const items = [];
+    const trackedClubs = (Array.isArray(o.clubList) ? o.clubList : []).filter((c) => c && c.enabled !== false);
+    const trackedByUser = new Map(trackedClubs.map((c) => [normUser(c.username), c]));
+    trackedClubs.forEach((club) => {
+        const row = clubs.clubToRow(club, null);
+        if (row) clubMap[row.username] = row;
+    });
     (recs || []).forEach(({ rec, sc }) => {
-        const base = (o.clubList || []).find((c) => c && c.username === normUser(rec.club)) || {};
+        const username = normUser(rec && rec.club);
+        const tracked = trackedByUser.get(username);
+        if (o.enforceTrackedClubs && !tracked) { out.skipped++; return; }
+        const base = tracked || {};
         const club = Object.assign({ username: rec.club, label: rec.label }, base);
         const row = clubs.postToRow(rec, sc, club, {});
         if (!row) { out.skipped++; return; }
@@ -119,22 +129,132 @@ async function backfill(recs, opts) {
     const crows = [];
     const names = Object.keys(clubMap);
     for (let i = 0; i < names.length; i++) {
-        const r = await clubs.enrichClubRow(clubMap[names[i]], o.io);
+        const r = o.enrichImages === false
+            ? clubMap[names[i]]
+            : await clubs.enrichClubRow(clubMap[names[i]], o.io);
         if (r) crows.push(r);
     }
-    const rc = await clubs.syncClubs(null, crows);
+    const rc = await clubs.syncClubs(null, crows, { revalidate: false });
     out.clubsResult = rc;
     const clubsOk = !!(rc && (rc.ok === true || rc.dryRun === true || rc.skipped === 'dev_mode'));
-    if (!clubsOk) { out.aborted = 'clubs_not_synced'; return out; }
-    for (let i = 0; i < items.length; i++) {
-        const row = await clubs.enrichPostRow(items[i].row, items[i].rec, o.io);
-        const r = await clubs.upsertClubPost(row, { revalidate: false });
-        if (r && r.ok === true && r.dryRun === false) out.posts++;
-        else if (r && (r.dryRun === true || r.skipped)) out.dry++;
-        else out.failed++;
+    if (!clubsOk) {
+        out.aborted = 'clubs_not_synced';
+        out.errors.push(...((rc && rc.errors) || [rc && rc.reason || 'club rows did not sync']));
+        return out;
     }
-    if (out.posts > 0) await engine.triggerRevalidation(['clubs']);
+    const rows = [];
+    for (let i = 0; i < items.length; i++) {
+        const row = o.enrichImages === false
+            ? items[i].row
+            : await clubs.enrichPostRow(items[i].row, items[i].rec, o.io);
+        rows.push(row);
+    }
+    const postResult = await clubs.upsertClubPosts(rows, { revalidate: false, onProgress: o.onProgress });
+    out.posts = postResult.dryRun ? 0 : (postResult.syncedCount || 0);
+    out.failed = postResult.failedCount || 0;
+    out.errors.push(...(postResult.errors || []));
+    if (postResult.ok === false && !postResult.errors && (postResult.reason || postResult.skipped)) {
+        out.errors.push(String(postResult.reason || postResult.skipped));
+    }
+    if (postResult.dryRun) out.dry = rows.length;
+    if (postResult.ok === false && !out.aborted) out.aborted = postResult.reason || postResult.skipped || 'club_posts_sync_failed';
+    if (o.revalidate !== false && !engine.DRY_RUN && (rc.syncedCount > 0 || out.posts > 0)) {
+        await engine.triggerRevalidation(['clubs']);
+    }
     return out;
+}
+
+// Periodic, upsert-only reconciliation recovers club-feed writes that failed in the
+// non-blocking Discord post hook. The persistent local store is the bounded source;
+// retained website history is intentionally not pruned from this incomplete snapshot.
+async function syncStoredClubs(bot, opts) {
+    const o = opts || {};
+    if (!clubs.isEnabled()) {
+        return {
+            ok: true, enabled: false, dryRun: engine.DRY_RUN,
+            clubsSyncedCount: 0, postsSyncedCount: 0, failedCount: 0, skippedCount: 0, errors: []
+        };
+    }
+
+    let clubList;
+    try {
+        clubList = (o.clubList || clubsStore.list()).filter((club) => club && club.enabled !== false);
+    } catch (error) {
+        const message = 'Could not read tracked clubs: ' + errMsg(error);
+        log(message);
+        return {
+            ok: false, enabled: true, dryRun: engine.DRY_RUN,
+            clubsSyncedCount: 0, postsSyncedCount: 0, failedCount: 1, skippedCount: 0, errors: [message]
+        };
+    }
+
+    let recs = [];
+    let postsReadError = null;
+    try {
+        recs = loadRecs(o.posts === undefined ? postsStore.list() : o.posts);
+    } catch (error) {
+        postsReadError = 'Could not read saved club posts: ' + errMsg(error);
+        log(postsReadError);
+    }
+    const result = await backfill(recs, {
+        clubList,
+        enforceTrackedClubs: true,
+        enrichImages: false,
+        revalidate: o.revalidate,
+        onProgress: o.onProgress
+    });
+    const clubRowsSynced = result.clubsResult && result.clubsResult.syncedCount || 0;
+    const clubRowsFailed = result.clubsResult && result.clubsResult.failedCount || 0;
+    const errors = result.errors.slice();
+    if (postsReadError) errors.push(postsReadError);
+    return {
+        ok: !result.aborted && result.failed === 0 && clubRowsFailed === 0 && !postsReadError,
+        enabled: true,
+        dryRun: engine.DRY_RUN || !!(result.clubsResult && result.clubsResult.dryRun),
+        clubsSyncedCount: clubRowsSynced,
+        postsSyncedCount: result.dry ? result.dry : result.posts,
+        failedCount: result.failed + clubRowsFailed + (postsReadError ? 1 : 0),
+        skippedCount: result.skipped,
+        errors,
+        aborted: result.aborted,
+        trackedClubCount: clubList.length,
+        savedPostCount: recs.length
+    };
+}
+
+async function checkStoredClubsHealth(opts) {
+    const o = opts || {};
+    const clubList = (o.clubList || clubsStore.list()).filter((club) => club && club.enabled !== false);
+    const trackedByUser = new Map(clubList.map((club) => [normUser(club.username), club]));
+    const recs = loadRecs(o.posts === undefined ? postsStore.list() : o.posts).filter(({ rec, sc }) => {
+        const club = trackedByUser.get(normUser(rec.club));
+        return !!club && !!clubs.postToRow(rec, sc, club, {});
+    });
+    const expectedClubs = [...new Set(clubList.map((club) => normUser(club.username)).filter(Boolean))];
+    const expectedPostKeys = [...new Set(recs.map(({ sc }) => 'ig:' + sc))];
+    const db = engine.getWebsiteSupabase();
+    const fetchMatching = async (table, column, values, filterOrigin) => {
+        const found = new Set();
+        for (const batch of chunk(values, 100)) {
+            let query = db.from(table).select(column).in(column, batch);
+            if (filterOrigin) query = query.like('origin', 'scraper:%');
+            const { data, error } = await query;
+            if (error) throw new Error(error.message || String(error));
+            (data || []).forEach((row) => { if (row && row[column] != null) found.add(String(row[column])); });
+        }
+        return found;
+    };
+    const existingClubs = await fetchMatching(clubs.clubsTableName(), 'username', expectedClubs, false);
+    const existingPosts = await fetchMatching(clubs.clubPostsTableName(), 'bot_dedup_key', expectedPostKeys, true);
+    return {
+        expectedClubs: expectedClubs.length,
+        existingClubs: existingClubs.size,
+        missingClubs: expectedClubs.filter((username) => !existingClubs.has(username)).length,
+        expectedSavedPosts: expectedPostKeys.length,
+        existingSavedPosts: existingPosts.size,
+        missingSavedPosts: expectedPostKeys.filter((key) => !existingPosts.has(key)).length,
+        historyPruned: false
+    };
 }
 
 // ---------- storage helpers ----------
@@ -271,6 +391,6 @@ async function takedownClub(username) {
 
 module.exports = {
     syncPostedItem, fireAndForget, resetEnsured,
-    loadRecs, backfill, cleanupOrphans, takedownClub,
+    loadRecs, backfill, syncStoredClubs, checkStoredClubsHealth, cleanupOrphans, takedownClub,
     GRACE_MS
 };

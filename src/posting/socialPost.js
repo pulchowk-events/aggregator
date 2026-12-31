@@ -94,11 +94,12 @@ function clubFor(item, clubs) {
 
 // ------------------------------------------------------------ posting
 async function postItems(client, items, opts = {}) {
-    const res = { posted: 0, skipped: 0, stale: 0, failed: 0, noImage: 0, errors: [] };
+    const res = { posted: 0, skipped: 0, stale: 0, failed: 0, noImage: 0, crossposted: 0, crosspostSkipped: 0, crosspostFailed: 0, errors: [] };
     if (opts.bot) res.queued = 0;
     const list = (items || []).filter(Boolean);
     if (!list.length) return res;
-    const channelId = opts.channelId || process.env.CLUBS_CHANNEL_ID;
+    const botChannel = opts.bot && opts.bot.cache && opts.bot.cache.settings && opts.bot.cache.settings.clubChannelId;
+    const channelId = opts.channelId || botChannel || process.env.CLUBS_CHANNEL_ID;
     if (!channelId) throw new Error('CLUBS_CHANNEL_ID is not set in .env.');
     const now = opts.now || Date.now();
     const maxAge = opts.maxAgeMs === undefined ? MAX_AGE_MS : opts.maxAgeMs;
@@ -133,15 +134,41 @@ async function postItems(client, items, opts = {}) {
         const club = { ...base, displayName: base.displayName || (io.getName && io.getName(base.username)) || null };
         if (!markers.reserve(key, channelId, { title: it.title || null, force })) { res.skipped++; continue; }
         const enr = await enrichForItem(it, io, opts);
+        let sentMessage;
         try {
             const img = enr && enr.bytes ? { buf: enr.bytes, step: 'enrich', failed: [] } : await resolveImage(it, io);
             if (!img.buf) { res.noImage++; console.warn(`[social-post] no image for ${key}: ${img.failed.join(' | ') || 'no sources'}`); }
             else if (img.failed.length) console.warn(`[social-post] image for ${key} via ${img.step} after: ${img.failed.join(' | ')}`);
-            await sender.send(buildPayload(it, { club, image: img.buf ? { buf: img.buf } : null, avatarURL: sender.avatarURL }));
+            sentMessage = await sender.send(buildPayload(it, { club, image: img.buf ? { buf: img.buf } : null, avatarURL: sender.avatarURL }));
         } catch (e) {
             try { markers.release(key, channelId); } catch (_) { /* best effort */ }
             res.failed++; res.errors.push(explain(e));
             continue;
+        }
+        if (opts.bot && opts.bot.cache && opts.bot.cache.settings && opts.bot.cache.settings.autopublishEnabled) {
+            if (sentMessage && sentMessage.crosspostable === false) {
+                res.crosspostSkipped++;
+            } else {
+                try {
+                    const published = await require('../discord/extensions/autopublish').sequencedPostPublish(
+                        opts.bot,
+                        { id: 'ig_' + String(it.shortcode || key), title: it.title || it.caption || 'Instagram club post' },
+                        'main',
+                        'clubs',
+                        channelId,
+                        sentMessage
+                    );
+                    if (published && published.published) res.crossposted++;
+                    else if (published && published.reason === 'was_duplicate') res.crosspostSkipped++;
+                    else {
+                        res.crosspostFailed++;
+                        res.errors.push('Auto-publish failed for ' + String(it.shortcode || key) + ': ' + String((published && published.reason) || 'unknown'));
+                    }
+                } catch (e) {
+                    res.crosspostFailed++;
+                    res.errors.push('Auto-publish failed for ' + String(it.shortcode || key) + ': ' + explain(e));
+                }
+            }
         }
         try { markers.confirm(key, channelId); } catch (e) { console.warn('[social-post] confirm failed for', key, e.message); }
         const pstore = opts.postsStore || postsStore;

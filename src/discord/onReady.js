@@ -77,8 +77,8 @@ async function onReady(bot) {
 
     await step('missed-scrape check scheduled', async () => {
         bot.scheduleMissedScrapeCheck();
-        require('../posting/socialSchedule').start(bot);
-        return 'every 15 min';
+        const clubScheduler = require('../posting/socialSchedule').start(bot);
+        return `missed-scrape check every 15 min; club fetch scheduler ${clubScheduler ? 'on' : 'off'}`;
     });
 
     await step('missed-scrape catch-up', async () => {

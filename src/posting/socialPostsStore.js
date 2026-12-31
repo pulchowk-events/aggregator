@@ -21,6 +21,7 @@ function createPostsStore({ file = POSTS_FILE } = {}) {
     return {
         file,
         get(sc) { try { return read()[sc] || null; } catch (e) { return null; } },
+        list() { return read(); },
         put(sc, rec) {
             const o = read();
             o[sc] = rec;

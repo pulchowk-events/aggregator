@@ -422,6 +422,9 @@ All commands are guild-scoped to `HOME_GUILD_ID` and require Discord's `ADMINIST
 | `/autopost stop` | Stop autopost per track/mode |
 | `/autopost set-interval` | Change posting interval (0 = back-to-back) |
 | `/autopost status` | Show active tracks and intervals |
+| `/club settings status` | Show club schedule, fetch interval, destination and autopublish state |
+| `/club settings scheduler` | Enable/disable scheduled club fetches and configure a safe profile interval |
+| `/club settings channel` / `reset-channel` | Change the club post destination at runtime |
 | `/undo [query]` | Delete a live post and restore the item to pending |
 | `/edit-live <query>` | Edit a live message's fields in place |
 
@@ -440,8 +443,8 @@ All commands are guild-scoped to `HOME_GUILD_ID` and require Discord's `ADMINIST
 | `/supabase sync-now` | Upload unsynced posted items to the bot archival Supabase |
 | `/supabase republish-all` | Force re-upload the entire posted-events cache |
 | `/supabase autosync-start` / `stop` | Interval-based auto-sync |
-| `/website-sync now` | Immediate public-site sync (events + jobs + scholarships) |
-| `/website-sync health` | Diff the bot's eligible set against the website |
+| `/website-sync now` | Reconcile events, jobs, scholarships, and (when enabled) tracked clubs + saved club posts |
+| `/website-sync health` | Diff eligible/cache-backed records against the website |
 | `/website-sync prune` | Force-delete orphans (bypasses threshold guard) |
 
 ### Diagnostics and maintenance
@@ -461,7 +464,7 @@ All commands are guild-scoped to `HOME_GUILD_ID` and require Discord's `ADMINIST
 | `/clear-skipped` | Empty the in-memory skipped list |
 | `/dedupe [channel] [limit]` | Scan live channels for duplicate messages and remove extras |
 | `/publish-previous` | Retroactively dedupe + crosspost past live posts |
-| `/autopublish on/off/status` | Auto-crosspost new posts after dedupe clears them |
+| `/autopublish on/off/status` | Auto-crosspost new event/job/club posts after dedupe clears them |
 | `/settings set-logs` / `set-schedule` / `set-lead-days` / `set-needs-attention-expiry-days` / `toggle-missed-scrape-catchup` | Persistent configuration overrides |
 | `/shutdown` | Stop autopost and exit the process (for supervisor-managed restarts) |
 
@@ -487,6 +490,8 @@ Two independent config layers, both loaded at boot.
 | `SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY` | Bot archival Supabase |
 | `WEBSITE_SUPABASE_URL` + `WEBSITE_SUPABASE_SERVICE_ROLE_KEY` | Public website Supabase |
 | `WEBSITE_SYNC_DRY_RUN` | `true` to preview website changes without writing |
+| `WEBSITE_CLUBS_SYNC_ENABLED` | Opt into scheduled upsert-only reconciliation of tracked clubs and saved Instagram posts |
+| `WEBSITE_CLUBS_CONFIRM_HOST` | Exact Supabase host confirmation required before live club-feed writes |
 | `SCRAPE_CRON` | Cron schedule for the scrape loop (default `0 */6 * * *` — every 6 hours) |
 | `WEBSITE_SYNC_CRON` | Cron schedule for the website sync loop (default `0 * * * *` — hourly) |
 | `WEB_PORT` | Express dashboard port. Also used to construct placeholder-image URLs (`http://127.0.0.1:<port>/placeholders/<name>.png`) for job image enrichment |

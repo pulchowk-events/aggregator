@@ -38,17 +38,41 @@ function makeFake(o) {
                     const rows = Array.isArray(payload) ? payload : [payload];
                     const col = (uo && uo.onConflict) || 'id';
                     calls.upsert.push({ table: name, count: rows.length, onConflict: col });
-                    if (opts.failTable === name) return Promise.resolve({ error: { message: 'forced failure' } });
+                    if (opts.failTable === name || (opts.failUpsert && opts.failUpsert(name, rows))) {
+                        return Promise.resolve({ error: { message: 'forced failure' } });
+                    }
                     rows.forEach((r) => tbl(name).set(String(r[col]), Object.assign({}, tbl(name).get(String(r[col])) || {}, r)));
                     return Promise.resolve({ error: null });
                 },
                 select() {
-                    return {
+                    const filters = [];
+                    const selected = () => Array.from(tbl(name).values()).filter((row) =>
+                        filters.every((filter) => filter(row))
+                    ).map((r) => Object.assign({}, r));
+                    const query = {
                         range(a, b) {
-                            const data = Array.from(tbl(name).values()).slice(a, b + 1).map((r) => Object.assign({}, r));
+                            const data = selected().slice(a, b + 1);
                             return Promise.resolve({ data, error: null });
+                        },
+                        like(col, pattern) {
+                            const re = new RegExp('^' + String(pattern).replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/%/g, '.*') + '$');
+                            filters.push((row) => re.test(String(row[col] == null ? '' : row[col])));
+                            return query;
+                        },
+                        in(col, values) {
+                            const set = new Set((values || []).map(String));
+                            filters.push((row) => set.has(String(row[col] == null ? '' : row[col])));
+                            return query;
+                        },
+                        eq(col, value) {
+                            filters.push((row) => String(row[col] == null ? '' : row[col]) === String(value));
+                            return query;
+                        },
+                        then(resolve, reject) {
+                            return Promise.resolve({ data: selected(), error: null }).then(resolve, reject);
                         }
                     };
+                    return query;
                 },
                 delete() {
                     return {
@@ -345,10 +369,85 @@ test('backfill: clubs first, posts upsert-only, idempotent, one revalidation per
     assert.equal(out.posts, 3); assert.equal(out.failed, 0); assert.equal(out.aborted, null);
     assert.equal(h.fake.calls.upsert[0].table, 'clubs');
     assert.ok(h.fake.calls.upsert.slice(1).every((c) => c.table === POSTS && c.onConflict === 'id'));
-    assert.equal(h.fetches.length, 2, 'one for clubs, one at the end, not one per post');
+    assert.equal(h.fetches.length, 1, 'one revalidation for clubs and posts, not one per table or post');
     await h.ops.backfill(recs, { clubList: [] });
     assert.equal(h.fake.rows(POSTS).length, 3);
     assert.equal(h.fake.rows('clubs').length, 1);
+    assert.equal(h.fake.calls.delete.length, 0);
+}));
+
+test('scheduled reconciliation is batched, retries saved posts, and never restores removed clubs', () => run({}, async (h) => {
+    const saved = Object.assign({}, RAW(3), {
+        REMOVED: REC({ club: 'removed_club', url: 'https://www.instagram.com/p/REMOVED/' })
+    });
+    const clubList = [
+        { username: 'locus_ioe', label: 'LOCUS', displayName: 'LOCUS IOE' },
+        { username: 'removed_club', enabled: false }
+    ];
+    const out = await h.ops.syncStoredClubs(null, { clubList, posts: saved });
+
+    assert.equal(out.ok, true);
+    assert.equal(out.clubsSyncedCount, 1);
+    assert.equal(out.postsSyncedCount, 3);
+    assert.equal(out.skippedCount, 1, 'posts from removed clubs are ignored');
+    assert.deepEqual(h.fake.rows('clubs').map((r) => r.username), ['locus_ioe']);
+    assert.equal(h.fake.rows(POSTS).length, 3);
+    assert.equal(h.fake.calls.delete.length, 0, 'bounded local cache never prunes website history');
+    assert.equal(h.fake.calls.upload.length, 0, 'scheduled reconciliation does not repeatedly download/upload media');
+    assert.equal(h.fetches.length, 1, 'one revalidation for the complete clubs sync');
+
+    const again = await h.ops.syncStoredClubs(null, { clubList, posts: saved });
+    assert.equal(again.ok, true);
+    assert.equal(h.fake.rows(POSTS).length, 3, 'repeated reconciliation is idempotent');
+    assert.equal(h.fake.calls.delete.length, 0);
+}));
+
+test('scheduled reconciliation isolates a failed post batch and retries it on the next run', async () => {
+    let failFirstPostBatch = true;
+    await run({
+        failUpsert: (table) => {
+            if (table !== POSTS || !failFirstPostBatch) return false;
+            failFirstPostBatch = false;
+            return true;
+        }
+    }, async (h) => {
+        const out = await h.ops.syncStoredClubs(null, { clubList: [CLUB], posts: RAW(3) });
+        assert.equal(out.ok, false);
+        assert.equal(out.clubsSyncedCount, 1, 'club table may still sync independently');
+        assert.equal(out.postsSyncedCount, 1, 'later post batches continue after a failure');
+        assert.equal(out.failedCount, 2);
+        assert.equal(out.errors.length, 1, 'failed batch is reported');
+        assert.equal(h.fake.rows('clubs').length, 1);
+        assert.equal(h.fake.rows(POSTS).length, 1);
+        const retry = await h.ops.syncStoredClubs(null, { clubList: [CLUB], posts: RAW(3) });
+        assert.equal(retry.ok, true);
+        assert.equal(retry.postsSyncedCount, 3, 'next hourly sync retries the entire saved snapshot idempotently');
+        assert.equal(h.fake.rows(POSTS).length, 3);
+        assert.equal(h.fake.calls.delete.length, 0);
+    });
+});
+
+test('club health checks only tracked clubs and saved post keys, preserving historical rows', () => run({}, async (h) => {
+    h.fake.seedRow('clubs', { username: 'locus_ioe' }, 'username');
+    h.fake.seedRow(POSTS, { id: 'existing', bot_dedup_key: 'ig:B1', origin: 'scraper:instagram' });
+    h.fake.seedRow(POSTS, { id: 'historic', bot_dedup_key: 'ig:old', origin: 'scraper:instagram' });
+    const saved = Object.assign({}, RAW(2), {
+        INVALID: REC({ club: 'locus_ioe', url: 'https://www.instagram.com/p/INVALID/', postedAt: 0 })
+    });
+    const health = await h.ops.checkStoredClubsHealth({
+        clubList: [{ username: 'locus_ioe' }, { username: 'missing_club' }, { username: 'disabled', enabled: false }],
+        posts: saved
+    });
+
+    assert.deepEqual(health, {
+        expectedClubs: 2,
+        existingClubs: 1,
+        missingClubs: 1,
+        expectedSavedPosts: 2,
+        existingSavedPosts: 1,
+        missingSavedPosts: 1,
+        historyPruned: false
+    });
     assert.equal(h.fake.calls.delete.length, 0);
 }));
 

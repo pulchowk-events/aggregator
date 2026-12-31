@@ -161,7 +161,8 @@ function precheck() {
 }
 
 // ---------- clubs: plain upsert on username, no prune ----------
-async function syncClubs(bot, rows) {
+async function syncClubs(bot, rows, opts) {
+    const o = opts || {};
     const list = (Array.isArray(rows) ? rows : []).filter((r) => r && r.username);
     const table = clubsTableName();
     if (devMode.noteBlocked('syncClubs')) {
@@ -197,7 +198,7 @@ async function syncClubs(bot, rows) {
         if (i < batches.length - 1) await engine.sleep(50);
     }
     res.ok = res.failedCount === 0;
-    if (res.syncedCount > 0) await engine.triggerRevalidation(['clubs']);
+    if (res.syncedCount > 0 && o.revalidate !== false) await engine.triggerRevalidation(['clubs']);
     return res;
 }
 
@@ -218,6 +219,69 @@ async function syncClubPosts(bot, rows) {
     });
     if (!engine.DRY_RUN && (res.syncedCount > 0 || res.prunedCount > 0)) await engine.triggerRevalidation(['clubs']);
     return Object.assign({}, res, { dryRun: engine.DRY_RUN });
+}
+
+// ---------- batched club_posts upsert: reconciliation never prunes history ----------
+async function upsertClubPosts(rows, opts) {
+    const o = opts || {};
+    const list = (Array.isArray(rows) ? rows : []).filter((r) => r && r.id && r.bot_dedup_key);
+    const table = clubPostsTableName();
+    if (devMode.noteBlocked('upsertClubPosts')) {
+        printRows(table, list, '[DEV_MODE, nothing written]');
+        return { skipped: 'dev_mode', devMode: true, dryRun: true, syncedCount: 0, failedCount: 0, errors: [] };
+    }
+    const gate = precheck();
+    if (gate) return gate;
+    if (engine.DRY_RUN) {
+        printRows(table, list, '[DRY RUN]');
+        return { ok: true, dryRun: true, table, syncedCount: list.length, failedCount: 0, prunedCount: 0, errors: [] };
+    }
+    const hg = images.checkHost('upsertClubPosts');
+    if (hg) return hg;
+
+    const res = { ok: true, dryRun: false, table, syncedCount: 0, failedCount: 0, prunedCount: 0, errors: [] };
+    const groups = {};
+    list.forEach((row) => {
+        const key = Object.keys(row).sort().join(',');
+        (groups[key] = groups[key] || []).push(row);
+    });
+    const batches = [];
+    Object.keys(groups).forEach((key) => engine.chunkArray(groups[key], engine.BATCH_SIZE).forEach((batch) => batches.push(batch)));
+    const startedAt = Date.now();
+    const emit = (progress) => {
+        if (typeof o.onProgress !== 'function') return;
+        try { o.onProgress(progress); } catch (error) { log('progress callback failed: ' + error.message); }
+    };
+    for (let i = 0; i < batches.length; i++) {
+        const batch = batches[i];
+        try {
+            const { error } = await engine.getWebsiteSupabase().from(table).upsert(batch, { onConflict: 'id' });
+            if (error) throw error;
+            res.syncedCount += batch.length;
+        } catch (error) {
+            const message = error.message || String(error);
+            res.failedCount += batch.length;
+            res.errors.push(message);
+            log('[club_posts] batch ' + (i + 1) + '/' + batches.length + ' FAILED: ' + message);
+            auditLog('website_sync', '[club_posts] batch ' + (i + 1) + ' failed: ' + message, {
+                table, batchIndex: i, batchSize: batch.length, error: message
+            }, 'error');
+        }
+        emit({
+            phase: 'upserting',
+            table: 'clubs',
+            batchIndex: i + 1,
+            totalBatches: batches.length,
+            processed: res.syncedCount + res.failedCount,
+            total: list.length,
+            failed: res.failedCount,
+            elapsedMs: Date.now() - startedAt
+        });
+        if (i < batches.length - 1) await engine.sleep(50);
+    }
+    res.ok = res.failedCount === 0;
+    if (res.syncedCount > 0 && o.revalidate !== false) await engine.triggerRevalidation(['clubs']);
+    return res;
 }
 
 // ---------- single post: upsert only, NEVER prune (session 6 hook) ----------
@@ -250,7 +314,7 @@ async function upsertClubPost(row, opts) {
 module.exports = {
     clubToRow, postToRow, classifyPost,
     enrichPostRow, enrichClubRow, imagesEnabled,
-    syncClubs, syncClubPosts, upsertClubPost,
+    syncClubs, syncClubPosts, upsertClubPosts, upsertClubPost,
     isEnabled, clubsTableName, clubPostsTableName,
     CAPTION_MAX, ORIGIN
 };
