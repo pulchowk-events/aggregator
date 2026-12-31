@@ -16,7 +16,7 @@ create table if not exists public.bot_link_redirects (
 
 alter table public.bot_link_redirects enable row level security;
 
-revoke all on table public.bot_link_redirects from anon, authenticated;
+revoke all on table public.bot_link_redirects from anon, authenticated, service_role;
 grant select, insert, update on table public.bot_link_redirects to service_role;
 
 create or replace function public.resolve_bot_link_redirect(
