@@ -1,5 +1,5 @@
 'use strict';
-// /club add|remove|list|fetch|refresh  -- manage tracked Instagram clubs, run a fetch+post.
+// /club add|remove|list|fetch|refresh|settings -- manage Instagram clubs and posting.
 // Admin only (Discord permission + ADMIN_USER_IDS). All replies ephemeral.
 const fs = require('fs');
 const path = require('path');
@@ -21,9 +21,18 @@ const definition = new SlashCommandBuilder()
         .addStringOption((o) => o.setName('username').setDescription('Instagram username').setRequired(true)))
     .addSubcommand((sc) => sc.setName('list').setDescription('List tracked clubs'))
     .addSubcommand((sc) => sc.setName('fetch').setDescription('Scrape tracked clubs now and post new items')
+        .addStringOption((o) => o.setName('username').setDescription('Fetch only this tracked club'))
         .addBooleanOption((o) => o.setName('sample').setDescription('Include a sample item in the reply (default: true)')))
     .addSubcommand((sc) => sc.setName('refresh').setDescription('Re-fetch a club\'s profile picture and display name')
-        .addStringOption((o) => o.setName('username').setDescription('Instagram username').setRequired(true)));
+        .addStringOption((o) => o.setName('username').setDescription('Instagram username').setRequired(true)))
+    .addSubcommandGroup((group) => group.setName('settings').setDescription('Configure club fetching and posting')
+        .addSubcommand((sc) => sc.setName('status').setDescription('Show club scheduler and posting settings'))
+        .addSubcommand((sc) => sc.setName('scheduler').setDescription('Enable or disable scheduled club fetches')
+            .addBooleanOption((o) => o.setName('enabled').setDescription('Run scheduled club fetches').setRequired(true))
+            .addIntegerOption((o) => o.setName('interval_hours').setDescription('Minimum hours between fetches (24–720)').setMinValue(24).setMaxValue(720)))
+        .addSubcommand((sc) => sc.setName('channel').setDescription('Set the destination for club posts')
+            .addChannelOption((o) => o.setName('channel').setDescription('Text or announcement channel').setRequired(true)))
+        .addSubcommand((sc) => sc.setName('reset-channel').setDescription('Use CLUBS_CHANNEL_ID from .env again')));
 
 const adminIds = (env) => String(env.ADMIN_USER_IDS || '').split(',').map((s) => s.trim()).filter(Boolean);
 let busy = false;
@@ -45,6 +54,61 @@ function resolveWithPage() {
     return w;
 }
 
+function configuredChannelId(bot) {
+    return bot && bot.cache && bot.cache.settings && bot.cache.settings.clubChannelId || process.env.CLUBS_CHANNEL_ID;
+}
+
+async function handleSettings(bot, interaction) {
+    const sub = interaction.options.getSubcommand();
+    const settings = bot.cache.settings || (bot.cache.settings = {});
+    if (sub === 'status') {
+        const channelId = configuredChannelId(bot);
+        const interval = schedule.intervalMs(process.env, settings.clubSchedulerIntervalHours) / 3600000;
+        const lines = [
+            `Scheduled fetches: **${schedule.isEnabled(bot, process.env) ? 'ON' : 'OFF'}**`,
+            `Minimum interval: **${interval} hour(s)**`,
+            `Destination: ${channelId ? `<#${channelId}>` : '**not configured**'}`,
+            `Auto-publish: **${settings.autopublishEnabled ? 'ON' : 'OFF'}** (use /autopublish to change)`
+        ];
+        return interaction.reply({ content: lines.join('\n'), flags: EPHEMERAL });
+    }
+    if (sub === 'scheduler') {
+        const enabled = interaction.options.getBoolean('enabled', true);
+        const hours = interaction.options.getInteger('interval_hours');
+        if (hours !== null && hours !== undefined && (hours < 24 || hours > 720)) {
+            return interaction.reply({ content: `${NO} Interval must be between 24 and 720 hours to protect the Instagram account.`, flags: EPHEMERAL });
+        }
+        settings.clubSchedulerEnabled = enabled;
+        if (hours !== null && hours !== undefined) settings.clubSchedulerIntervalHours = hours;
+        bot.saveCache();
+        if (enabled) schedule.start(bot);
+        else schedule.stop(bot);
+        const effectiveHours = schedule.intervalMs(process.env, settings.clubSchedulerIntervalHours) / 3600000;
+        return interaction.reply({
+            content: `${enabled ? OK : LOCK} Scheduled club fetches ${enabled ? 'enabled' : 'disabled'}; minimum interval is **${effectiveHours} hour(s)**.`,
+            flags: EPHEMERAL
+        });
+    }
+    if (sub === 'channel') {
+        const channel = interaction.options.getChannel('channel', true);
+        if (!channel || typeof channel.isTextBased !== 'function' || !channel.isTextBased()) {
+            return interaction.reply({ content: `${NO} Choose a text or announcement channel.`, flags: EPHEMERAL });
+        }
+        settings.clubChannelId = channel.id;
+        bot.saveCache();
+        return interaction.reply({ content: `${OK} Club posts will go to <#${channel.id}>.`, flags: EPHEMERAL });
+    }
+    if (sub === 'reset-channel') {
+        delete settings.clubChannelId;
+        bot.saveCache();
+        const channelId = process.env.CLUBS_CHANNEL_ID;
+        return interaction.reply({
+            content: channelId ? `${OK} Club posts now use the configured default <#${channelId}>.` : `${OK} Override cleared; set CLUBS_CHANNEL_ID in .env to enable posting.`,
+            flags: EPHEMERAL
+        });
+    }
+}
+
 // Tolerant no-op progress: works whether the source calls progress(...) or progress.something(...).
 const noop = () => {};
 const progress = new Proxy(noop, { get: (t, k) => (k === 'then' ? undefined : noop) });
@@ -58,8 +122,10 @@ async function runClubFetch(bot, opts = {}) {
     const prev = process.env.IG_ONLY_CLUB;
     try {
         const store = opts.store || social.clubsStore;
-        if (!store.list().some((c) => c.enabled)) return { noClubs: true };
+        const tracked = store.list().filter((c) => c.enabled);
+        if (!tracked.length) return { noClubs: true };
         const only = opts.only ? social.normUser(opts.only) : '';
+        if (only && !tracked.some((c) => c.username === only)) return { unknownClub: only };
         if (only) process.env.IG_ONLY_CLUB = only; else delete process.env.IG_ONLY_CLUB;
         const source = opts.source || resolveSource();
         const withPage = opts.withPage || resolveWithPage();
@@ -84,10 +150,12 @@ async function handle(bot, interaction, deps = {}) {
         const content = ids.length ? `${LOCK} /club is restricted to bot admins.` : `${LOCK} ADMIN_USER_IDS is not set, so /club is locked.`;
         return interaction.reply({ content, flags: EPHEMERAL });
     }
-    const sub = interaction.options.getSubcommand();
+    const group = interaction.options.getSubcommandGroup && interaction.options.getSubcommandGroup(false);
+    const sub = group === 'settings' ? null : interaction.options.getSubcommand();
     const say = (content) => interaction.reply({ content: String(content).slice(0, 1900), flags: EPHEMERAL });
 
     try {
+        if (group === 'settings') return await handleSettings(bot, interaction);
         if (sub === 'add') {
             const r = store.add(interaction.options.getString('username', true), {
                 label: interaction.options.getString('label') || undefined, by: interaction.user.id
@@ -133,7 +201,7 @@ async function handle(bot, interaction, deps = {}) {
             busy = true;
             try {
                 await interaction.deferReply({ flags: EPHEMERAL });
-                const r = await social.refreshClub(interaction.client, u);
+                const r = await social.refreshClub(interaction.client, u, { channelId: configuredChannelId(bot) });
                 const lines = [`${r.errors.length ? WARN : OK} ${u}: name ${r.displayName ? '"' + r.displayName + '"' : 'not found'}, picture ${r.dpBytes ? Math.round(r.dpBytes / 1024) + ' KB saved' : 'not saved'}${r.webhook ? ', webhook ' + r.webhook : ''}.`];
                 if (r.errors.length) lines.push(...r.errors.slice(0, 4).map((e) => `${NO} ${e}`));
                 return interaction.editReply(lines.join('\n').slice(0, 1900));
@@ -142,13 +210,15 @@ async function handle(bot, interaction, deps = {}) {
 
         // fetch
         const sample = interaction.options.getBoolean('sample');
+        const only = interaction.options.getString('username');
         await interaction.deferReply({ flags: EPHEMERAL });
-        const r = await runClubFetch(bot, { client: interaction.client, store, source: deps.source, withPage: deps.withPage });
+        const r = await runClubFetch(bot, { client: interaction.client, store, only, source: deps.source, withPage: deps.withPage });
         if (r.busy) return interaction.editReply('\u23F3 A club fetch/refresh is already running.');
         if (r.noClubs) return interaction.editReply('No enabled clubs. Use /club add.');
+        if (r.unknownClub) return interaction.editReply(`${WARN} ${r.unknownClub} is not an enabled tracked club. Check /club list.`);
         const { items, meta, res } = r;
         let msg = items.length
-            ? `${OK} ${items.length} new item(s): posted ${res.posted}, duplicate ${res.skipped}, older than 72h ${res.stale}, failed ${res.failed}${res.noImage ? `, without image ${res.noImage}` : ''}.`
+            ? `${OK} ${items.length} new item(s): posted ${res.posted}, auto-published ${res.crossposted || 0}, publish skipped ${res.crosspostSkipped || 0}, publish failed ${res.crosspostFailed || 0}, duplicate ${res.skipped}, older than 72h ${res.stale}, failed ${res.failed}${res.noImage ? `, without image ${res.noImage}` : ''}.`
             : 'No new items.';
         if (meta.looksBlocked) msg += `\n${WARN} Instagram looked blocked or logged out. Try /insta-login verify.`;
         if (res.errors.length) msg += `\n${NO} ${res.errors[0]}`;

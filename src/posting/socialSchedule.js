@@ -15,9 +15,14 @@ const FILE = path.join(__dirname, '..', '..', 'data', 'instagram', 'schedule.jso
 
 const iso = (ms) => new Date(ms).toISOString();
 const backoffMs = (n) => LADDER_MS[Math.min(Math.max(n, 1), LADDER_MS.length) - 1];
-function intervalMs(env) {
-    const h = Number((env || process.env).IG_MIN_INTERVAL_HOURS);
+function intervalMs(env, overrideHours) {
+    const h = Number(overrideHours === undefined ? (env || process.env).IG_MIN_INTERVAL_HOURS : overrideHours);
     return Math.max(BASE_INTERVAL_HOURS, Number.isFinite(h) ? h : 0) * HOUR_MS;
+}
+
+function isEnabled(bot, env) {
+    const configured = bot && bot.cache && bot.cache.settings && bot.cache.settings.clubSchedulerEnabled;
+    return typeof configured === 'boolean' ? configured : String((env || process.env).IG_SCHEDULER || '') === '1';
 }
 
 function createScheduleStore(opts = {}) {
@@ -89,6 +94,7 @@ function createScheduler(deps) {
     const clock = deps.clock || Date.now;
     const env = deps.env || process.env;
     const listClubs = deps.listClubs;
+    const schedulerEnabled = deps.isEnabled || (() => true);
     const log = deps.log || ((m) => console.log('[igSchedule] ' + m));
     let running = false;
     let pausedLogged = false;
@@ -104,6 +110,7 @@ function createScheduler(deps) {
         if (running) return { skipped: 'running' };
         running = true;
         try {
+            if (!schedulerEnabled(bot)) return { disabled: true };
             const snap = store.read();
             if (snap.corrupt) {
                 if (!pausedLogged) { log('schedule.json unreadable, scheduler paused (file left untouched): ' + snap.error); pausedLogged = true; }
@@ -111,7 +118,8 @@ function createScheduler(deps) {
             }
             pausedLogged = false;
             const now = clock();
-            const interval = intervalMs(env);
+            const settings = bot && bot.cache && bot.cache.settings;
+            const interval = intervalMs(env, settings && settings.clubSchedulerIntervalHours);
             const cands = listClubs().filter((c) => c && c.enabled)
                 .map((c) => { const rec = snap.data[c.username] || {}; return { u: c.username, rec, at: dueAt(rec, interval) }; })
                 .filter((x) => now >= x.at);
@@ -174,13 +182,16 @@ function createScheduler(deps) {
 
 function start(bot, deps = {}) {
     const env = deps.env || process.env;
-    if (String(env.IG_SCHEDULER || '') !== '1') return null;
+    if (!isEnabled(bot, env)) return null;
     const log = deps.log || ((m) => console.log('[igSchedule] ' + m));
     const cron = deps.cron || require('node-cron');
     const runner = deps.runner || ((b, o) => require('../discord/commands/club').runClubFetch(b, o));
     const listClubs = deps.listClubs || (() => require('./socialPost').clubsStore.list());
-    const sched = createScheduler({ store: deps.store, runner, clock: deps.clock, env, listClubs, log });
-    if (bot.instagramSchedulerCronTask) bot.instagramSchedulerCronTask.stop();
+    const sched = createScheduler({
+        store: deps.store, runner, clock: deps.clock, env, listClubs, log,
+        isEnabled: () => isEnabled(bot, env)
+    });
+    stop(bot);
     bot.instagramSchedulerCronTask = cron.schedule('* * * * *', () => {
         sched.tick(bot).catch((e) => log('tick crashed: ' + String((e && e.message) || e)));
     });
@@ -188,4 +199,11 @@ function start(bot, deps = {}) {
     return bot.instagramSchedulerCronTask;
 }
 
-module.exports = { createScheduleStore, createScheduler, start, classify, backoffMs, intervalMs, describeStatus, ALERT_AT, FILE };
+function stop(bot) {
+    if (bot && bot.instagramSchedulerCronTask) {
+        bot.instagramSchedulerCronTask.stop();
+        bot.instagramSchedulerCronTask = null;
+    }
+}
+
+module.exports = { createScheduleStore, createScheduler, start, stop, classify, backoffMs, intervalMs, isEnabled, describeStatus, ALERT_AT, FILE };

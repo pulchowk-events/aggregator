@@ -1,6 +1,6 @@
 // src/integrations/websiteSync/commands.js
 // The /website-sync command family:
-//   now       — trigger a sync (events + jobs) with live progress
+//   now       — trigger a sync (events, jobs, scholarships and clubs) with live progress
 //   backfill  — same as now (alias retained for parity)
 //   status    — current config + last sync info
 //   health    — diff expected vs existing, report drift
@@ -10,6 +10,7 @@ const { SlashCommandBuilder, EmbedBuilder, MessageFlags } = require('discord.js'
 const { requireProdMode } = require('../../core/devMode');
 const { auditLog } = require('../../core/auditLogger');
 const engine = require('./engine');
+const clubsSync = require('./clubs');
 
 let lastSyncAt = null;
 let lastSyncResult = null;
@@ -67,8 +68,14 @@ function formatFinalResult(r) {
             (sb.failedCount > 0 ? `, ⚠️ ${sb.failedCount} failed` : '') +
             formatPruneAbort(sb)
         : 'Scholarships: sync disabled';
+    const cb = r.clubs;
+    const cbLine = cb && cb.enabled
+        ? `Clubs: ${cb.clubsSyncedCount || 0} club(s) + ${cb.postsSyncedCount || 0} post(s) synced` +
+            ((cb.failedCount || 0) > 0 ? `, ⚠️ ${cb.failedCount} failed` : '') +
+            (cb.skippedCount ? `, ${cb.skippedCount} stale/unknown post(s) skipped` : '')
+        : 'Clubs: sync disabled';
     const errs = r.errors.length > 0 ? `\n\nErrors:\n${r.errors.slice(0, 5).join('\n')}` : '';
-    return `${icon}${mode} Sync complete.\n${evLine}\n${jbLine}\n${sbLine}\nDuration: ${r.durationMs}ms${errs}`;
+    return `${icon}${mode} Sync complete.\n${evLine}\n${jbLine}\n${sbLine}\n${cbLine}\nDuration: ${r.durationMs}ms${errs}`;
 }
 
 async function handleNow(bot, interaction) {
@@ -101,9 +108,12 @@ async function handleStatus(bot, interaction) {
             { name: 'Events table', value: `\`${engine.WEBSITE_TABLE}\``, inline: true },
             { name: 'Jobs table', value: engine.JOBS_SYNC_ENABLED ? `\`${engine.WEBSITE_JOBS_TABLE}\`` : '⚪ disabled', inline: true },
             { name: 'Scholarships table', value: engine.SCHOLARSHIPS_SYNC_ENABLED ? `\`${engine.WEBSITE_SCHOLARSHIPS_TABLE}\`` : '⚪ disabled', inline: true },
+            { name: 'Clubs sync', value: clubsSync.isEnabled() ? '✅ enabled' : '⚪ disabled', inline: true },
+            { name: 'Clubs table', value: clubsSync.isEnabled() ? `\`${clubsSync.clubsTableName()}\`` : '⚪ disabled', inline: true },
+            { name: 'Club posts table', value: clubsSync.isEnabled() ? `\`${clubsSync.clubPostsTableName()}\`` : '⚪ disabled', inline: true },
             { name: 'Batch size', value: String(engine.BATCH_SIZE), inline: true },
             { name: 'Last sync', value: lastSyncAt ? `<t:${Math.floor(lastSyncAt / 1000)}:R>` : 'never this session', inline: true },
-            { name: 'Last result', value: lastSyncResult ? `${lastSyncResult.events.syncedCount}E + ${(lastSyncResult.jobs && lastSyncResult.jobs.syncedCount) || 0}J + ${(lastSyncResult.scholarships && lastSyncResult.scholarships.syncedCount) || 0}S synced` : 'N/A', inline: true }
+            { name: 'Last result', value: lastSyncResult ? `${lastSyncResult.events.syncedCount}E + ${(lastSyncResult.jobs && lastSyncResult.jobs.syncedCount) || 0}J + ${(lastSyncResult.scholarships && lastSyncResult.scholarships.syncedCount) || 0}S + ${lastSyncResult.clubs && lastSyncResult.clubs.enabled ? `${lastSyncResult.clubs.clubsSyncedCount || 0}C/${lastSyncResult.clubs.postsSyncedCount || 0}P` : 'clubs off'}` : 'N/A', inline: true }
         )
         .setColor(0x3ECF8E);
     await interaction.reply({ embeds: [embed], flags: MessageFlags.Ephemeral });
@@ -118,6 +128,10 @@ async function handleHealth(bot, interaction) {
         ];
         if (health.jobs) lines.push(`Jobs: expected ${health.jobs.expected}, existing ${health.jobs.existing}, missing ${health.jobs.missing}, orphans ${health.jobs.orphan}`);
         if (health.scholarships) lines.push(`Scholarships: expected ${health.scholarships.expected}, existing ${health.scholarships.existing}, missing ${health.scholarships.missing}, orphans ${health.scholarships.orphan}`);
+        if (health.clubs) {
+            lines.push(`Clubs: tracked ${health.clubs.expectedClubs}, present ${health.clubs.existingClubs}, missing ${health.clubs.missingClubs}`);
+            lines.push(`Club posts: saved ${health.clubs.expectedSavedPosts}, present ${health.clubs.existingSavedPosts}, missing ${health.clubs.missingSavedPosts}; retained site history is never pruned by reconciliation.`);
+        }
         const okLine = health.ok ? '✅ In sync' : '⚠️ Drift detected';
         await interaction.editReply({
             content: `${okLine}\n\n${lines.join('\n')}` + (health.ok ? '' : '\n\nRun `/website-sync now` to reconcile.')
@@ -159,8 +173,8 @@ const commands = [
     new SlashCommandBuilder()
         .setName('website-sync')
         .setDescription('Manage website sync')
-        .addSubcommand((sub) => sub.setName('now').setDescription('Trigger an immediate sync (events + jobs)'))
-        .addSubcommand((sub) => sub.setName('backfill').setDescription('Force sync of ALL eligible items'))
+        .addSubcommand((sub) => sub.setName('now').setDescription('Sync events, jobs, scholarships, and clubs now'))
+        .addSubcommand((sub) => sub.setName('backfill').setDescription('Sync all eligible source records now'))
         .addSubcommand((sub) => sub.setName('status').setDescription('Show last sync info'))
         .addSubcommand((sub) => sub.setName('health').setDescription('Verify website matches bot eligible set'))
         .addSubcommand((sub) => sub.setName('prune').setDescription('Force-delete orphans (bypasses threshold guard)'))

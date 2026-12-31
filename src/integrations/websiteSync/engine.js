@@ -603,7 +603,7 @@ async function syncWebsite(bot, options = {}) {
     const startMs = Date.now();
     ui.banner({
         title: 'Website sync',
-        sub: `${DRY_RUN ? 'DRY-RUN' : 'LIVE'} · events + jobs + scholarships`
+        sub: `${DRY_RUN ? 'DRY-RUN' : 'LIVE'} · events + jobs + scholarships${require('./clubs').isEnabled() ? ' + clubs' : ''}`
     });
 
     // Events
@@ -692,6 +692,20 @@ async function syncWebsite(bot, options = {}) {
         }
     }
 
+    // Clubs are reconciled from their persistent local registry and post store.
+    // The clubs writer is upsert-only so its bounded cache can never prune site history.
+    let clubsResult = null;
+    try {
+        clubsResult = await require('./clubsOps').syncStoredClubs(bot, {
+            revalidate: false,
+            onProgress: emit
+        });
+    } catch (error) {
+        const message = 'Club reconciliation failed: ' + (error.message || String(error));
+        log(message);
+        clubsResult = { ok: false, enabled: true, dryRun: DRY_RUN, clubsSyncedCount: 0, postsSyncedCount: 0, failedCount: 1, skippedCount: 0, errors: [message] };
+    }
+
     // Summary
     const durationMs = Date.now() - startMs;
     const eventsSynced = eventResult.syncedCount;
@@ -703,26 +717,36 @@ async function syncWebsite(bot, options = {}) {
     const scholarshipsSynced = scholarshipResult ? scholarshipResult.syncedCount : 0;
     const scholarshipsFailed = scholarshipResult ? scholarshipResult.failedCount : 0;
     const scholarshipsPruned = scholarshipResult ? scholarshipResult.prunedCount : 0;
+    const clubsSynced = clubsResult && clubsResult.enabled ? (clubsResult.clubsSyncedCount || 0) : 0;
+    const clubPostsSynced = clubsResult && clubsResult.enabled ? (clubsResult.postsSyncedCount || 0) : 0;
+    const clubsFailed = clubsResult && clubsResult.enabled ? (clubsResult.failedCount || 0) : 0;
+    const clubsHasError = !!(clubsResult && clubsResult.enabled && clubsResult.ok === false && clubsFailed === 0);
 
     const summary = {
-        ok: eventsFailed === 0 && jobsFailed === 0 && scholarshipsFailed === 0,
+        ok: eventsFailed === 0 && jobsFailed === 0 && scholarshipsFailed === 0 && clubsFailed === 0 && !clubsHasError,
         dryRun: DRY_RUN,
         durationMs,
-        syncedCount: eventsSynced + jobsSynced + scholarshipsSynced,
-        failedCount: eventsFailed + jobsFailed + scholarshipsFailed,
+        syncedCount: eventsSynced + jobsSynced + scholarshipsSynced + clubsSynced + clubPostsSynced,
+        failedCount: eventsFailed + jobsFailed + scholarshipsFailed + clubsFailed + (clubsHasError ? 1 : 0),
         prunedCount: eventsPruned + jobsPruned + scholarshipsPruned,
         events: eventResult,
         jobs: jobResult,
         scholarships: scholarshipResult,
-        errors: [...eventResult.errors, ...((jobResult && jobResult.errors) || []), ...((scholarshipResult && scholarshipResult.errors) || [])]
+        clubs: clubsResult,
+        errors: [
+            ...eventResult.errors,
+            ...((jobResult && jobResult.errors) || []),
+            ...((scholarshipResult && scholarshipResult.errors) || []),
+            ...((clubsResult && clubsResult.errors) || [])
+        ]
     };
 
     // Summary block, styled like the batch phase reports.
     ui.blank();
     ui.divider('Website sync summary');
     ui.blank();
-    const totalSynced = eventsSynced + jobsSynced + scholarshipsSynced;
-    const totalFailed = eventsFailed + jobsFailed + scholarshipsFailed;
+    const totalSynced = eventsSynced + jobsSynced + scholarshipsSynced + clubsSynced + clubPostsSynced;
+    const totalFailed = eventsFailed + jobsFailed + scholarshipsFailed + clubsFailed + (clubsHasError ? 1 : 0);
     const totalPruned = eventsPruned + jobsPruned + scholarshipsPruned;
     const durSec = (durationMs / 1000).toFixed(1);
     ui.summary([
@@ -730,6 +754,9 @@ async function syncWebsite(bot, options = {}) {
         ['events',      `${eventsSynced} synced · ${eventsPruned} pruned · ${eventsFailed} failed`],
         jobsResultLine(jobResult),
         scholarshipsResultLine(scholarshipResult),
+        clubsResult && clubsResult.enabled
+            ? ['clubs', `${clubsSynced} club(s) + ${clubPostsSynced} post(s) synced · ${clubsFailed} failed`]
+            : null,
         ['total',       `${totalSynced} synced · ${totalPruned} pruned · ${totalFailed} failed`],
         ['duration',    `${durSec}s`]
     ].filter(Boolean));
@@ -737,12 +764,12 @@ async function syncWebsite(bot, options = {}) {
 
     auditLog('website_sync',
         DRY_RUN
-            ? `[DRY RUN] Would sync ${eventsSynced} events + ${jobsSynced} jobs + ${scholarshipsSynced} scholarships`
-            : `Synced ${eventsSynced} events + ${jobsSynced} jobs + ${scholarshipsSynced} scholarships (${eventsPruned + jobsPruned + scholarshipsPruned} pruned, ${eventsFailed + jobsFailed + scholarshipsFailed} failed)`,
+            ? `[DRY RUN] Would sync ${eventsSynced} events + ${jobsSynced} jobs + ${scholarshipsSynced} scholarships + ${clubsSynced} clubs + ${clubPostsSynced} club posts`
+            : `Synced ${eventsSynced} events + ${jobsSynced} jobs + ${scholarshipsSynced} scholarships + ${clubsSynced} clubs + ${clubPostsSynced} club posts (${eventsPruned + jobsPruned + scholarshipsPruned} pruned, ${totalFailed} failed)`,
         summary, summary.ok ? 'info' : 'warn');
 
     if (!DRY_RUN && bot.sendLogEmbed) {
-        const totalFailed = eventsFailed + jobsFailed + scholarshipsFailed;
+        const totalFailed = eventsFailed + jobsFailed + scholarshipsFailed + clubsFailed + (clubsHasError ? 1 : 0);
         const pruneAbortResults = [
             eventResult.pruneAborted ? { label: 'events', result: eventResult } : null,
             jobResult && jobResult.pruneAborted ? { label: 'jobs', result: jobResult } : null,
@@ -770,6 +797,12 @@ async function syncWebsite(bot, options = {}) {
             }
             return `**${label}**: ${counts} exceeds the automatic cap of ${result.pruneLimit}. Review \`/website-sync health\`; use \`/website-sync prune\` only after confirming those rows are stale.`;
         });
+        const clubDetails = clubsResult && clubsResult.enabled && clubsResult.errors && clubsResult.errors.length
+            ? clubsResult.errors.slice(0, 3).map((error) => `**clubs:** ${String(error).slice(0, 300)}`)
+            : [];
+        if (clubsResult && clubsResult.enabled && clubsResult.skippedCount > 0) {
+            clubDetails.push(`**clubs:** ${clubsResult.skippedCount} stale or invalid saved post(s) were skipped; check the tracked club registry and saved post data.`);
+        }
 
         discordLog.send(bot, {
             status,
@@ -777,20 +810,31 @@ async function syncWebsite(bot, options = {}) {
             fields: [
                 tableField('events', eventResult),
                 tableField('jobs', jobResult),
-                tableField('scholarships', scholarshipResult)
+                tableField('scholarships', scholarshipResult),
+                clubsResult && clubsResult.enabled
+                    ? {
+                        name: 'clubs',
+                        value: `${clubsSynced} clubs · ${clubPostsSynced} posts synced${clubsFailed ? ` · ${clubsFailed} failed` : ''}${clubsResult.skippedCount ? ` · ${clubsResult.skippedCount} skipped` : ''}`,
+                        inline: true
+                    }
+                    : { name: 'clubs', value: '(disabled)', inline: true }
             ],
-            description: pruneDetails.length > 0
-                ? `Automatic prune protected existing site rows; no rows were deleted.\n${pruneDetails.join('\n')}`
-                : undefined,
+            description: [
+                pruneDetails.length > 0
+                    ? `Automatic prune protected existing site rows; no rows were deleted.\n${pruneDetails.join('\n')}`
+                    : '',
+                ...clubDetails
+            ].filter(Boolean).join('\n') || undefined,
             footer: `${durationMs}ms \u00b7 mode: ${DRY_RUN ? 'DRY-RUN' : 'LIVE'}`
         }).catch(() => {});
     }
 
-    if (!DRY_RUN && (eventsSynced > 0 || eventsPruned > 0 || jobsSynced > 0 || jobsPruned > 0 || scholarshipsSynced > 0 || scholarshipsPruned > 0)) {
+    if (!DRY_RUN && (eventsSynced > 0 || eventsPruned > 0 || jobsSynced > 0 || jobsPruned > 0 || scholarshipsSynced > 0 || scholarshipsPruned > 0 || clubsSynced > 0 || clubPostsSynced > 0)) {
         const tags = [];
         if (eventsSynced > 0 || eventsPruned > 0) tags.push('events', 'sidebar');
         if (jobsSynced > 0 || jobsPruned > 0) tags.push('jobs');
         if (scholarshipsSynced > 0 || scholarshipsPruned > 0) tags.push('scholarships');
+        if (clubsSynced > 0 || clubPostsSynced > 0) tags.push('clubs');
         if (tags.length > 0) await triggerRevalidation(tags);
     }
 
@@ -839,15 +883,21 @@ async function checkWebsiteSyncHealth(bot) {
         };
     }
 
+    let clubsHealth = null;
+    if (require('./clubs').isEnabled()) {
+        clubsHealth = await require('./clubsOps').checkStoredClubsHealth();
+    }
+
     return {
         ok: missing.length === 0 && orphans.length === 0
             && (!jobsHealth || (jobsHealth.missing === 0 && jobsHealth.orphan === 0))
-            && (!scholarshipsHealth || (scholarshipsHealth.missing === 0 && scholarshipsHealth.orphan === 0)),
+            && (!scholarshipsHealth || (scholarshipsHealth.missing === 0 && scholarshipsHealth.orphan === 0))
+            && (!clubsHealth || (clubsHealth.missingClubs === 0 && clubsHealth.missingSavedPosts === 0)),
         expectedCount: expectedKeys.size,
         existingCount: existingKeys.size,
         missingCount: missing.length,
         orphanCount: orphans.length,
-        missing, orphans, jobs: jobsHealth, scholarships: scholarshipsHealth
+        missing, orphans, jobs: jobsHealth, scholarships: scholarshipsHealth, clubs: clubsHealth
     };
 }
 

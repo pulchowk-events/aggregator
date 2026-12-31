@@ -122,6 +122,7 @@ test('interval is max(24h, IG_MIN_INTERVAL_HOURS)', async () => {
     assert.equal(SS.intervalMs({}), 24 * HOUR);
     assert.equal(SS.intervalMs({ IG_MIN_INTERVAL_HOURS: '1' }), 24 * HOUR);
     assert.equal(SS.intervalMs({ IG_MIN_INTERVAL_HOURS: '48' }), 48 * HOUR);
+    assert.equal(SS.intervalMs({}, 36), 36 * HOUR);
     const r = rig({ env: { IG_MIN_INTERVAL_HOURS: '48' } });
     await r.tick();
     r.clock.t = T0 + 25 * HOUR;
@@ -204,6 +205,31 @@ test('IG_SCHEDULER gate', () => {
     const task = SS.start(bot, Object.assign({ env: { IG_SCHEDULER: '1' }, log: () => {} }, base));
     assert.deepEqual(cron.scheduled, ['* * * * *']);
     assert.equal(bot.instagramSchedulerCronTask, task);
+
+    const adminEnabled = { cache: { settings: { clubSchedulerEnabled: true } } };
+    assert.ok(SS.start(adminEnabled, Object.assign({ env: { IG_SCHEDULER: '0' }, log: () => {} }, base)),
+        'persisted admin setting can enable the scheduler without an env edit');
+    const adminDisabled = { cache: { settings: { clubSchedulerEnabled: false } } };
+    assert.equal(SS.start(adminDisabled, Object.assign({ env: { IG_SCHEDULER: '1' } }, base)), null,
+        'persisted admin setting overrides the env default');
+});
+
+test('runtime scheduler setting disables a tick and stop clears the task handle', async () => {
+    let runs = 0;
+    const store = { read: () => ({ data: {}, corrupt: false }) };
+    const scheduler = SS.createScheduler({
+        store, runner: async () => { runs++; return okOut('a'); },
+        listClubs: () => [{ username: 'a', enabled: true }],
+        isEnabled: (bot) => SS.isEnabled(bot, { IG_SCHEDULER: '1' }),
+        env: {}
+    });
+    const out = await scheduler.tick({ cache: { settings: { clubSchedulerEnabled: false } } });
+    assert.deepEqual(out, { disabled: true });
+    assert.equal(runs, 0);
+
+    const bot = { instagramSchedulerCronTask: { stop() { this.stopped = true; } } };
+    SS.stop(bot);
+    assert.equal(bot.instagramSchedulerCronTask, null);
 });
 
 test('busy runner (manual fetch running) changes no state', async () => {

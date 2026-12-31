@@ -811,6 +811,12 @@ The website sync runs three independent tables (events, jobs, scholarships). A p
 
 These guards refuse deletion; they do not prove the rows are stale. Run `/website-sync health`, inspect the current eligible set and scrape verdicts, then fix the cause and sync again. If the rows are confirmed stale, `/website-sync prune` is the explicit force option and bypasses the threshold guard. Do not raise the automatic threshold just to silence an alert. Per-table aborts are independent — a bad event scrape cannot block jobs or scholarship sync/pruning.
 
+### "Club posts are missing from the website"
+
+Set `WEBSITE_CLUBS_SYNC_ENABLED=true` and confirm `WEBSITE_CLUBS_CONFIRM_HOST` exactly matches the host in `WEBSITE_SUPABASE_URL`. The normal hourly website sync then reconciles enabled clubs and saved recent posts from `data/instagram/clubs.json` and `data/instagram/posts.json`; `/website-sync now` runs it immediately. This recovers transient failures from the non-blocking Discord post hook on the next sync.
+
+Club reconciliation uses batched idempotent upserts and never prunes `club_posts`: the local post cache is intentionally bounded, so missing old cache entries are not evidence that website history is stale. `/website-sync health` reports missing tracked clubs and saved posts, not historical orphans. Club images are not re-downloaded on each reconciliation; use the existing image-enabled backfill path when image recovery is needed.
+
 ### "Website sync runs but nothing reaches the site"
 
 Eligible item gates:

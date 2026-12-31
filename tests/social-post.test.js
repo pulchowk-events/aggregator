@@ -27,7 +27,10 @@ function rig(over = {}) {
         opts: {
             channelId: 'c1', markers: fakeMarkers(), delayMs: 0, clubs: [club],
             io: { getDp: async () => JPG, getName: () => null, readLocal: async () => null, download: async () => JPG, ogImage: async () => JPG, ...(over.io || {}) },
-            senderFor: async () => ({ avatarURL: 'https://cdn.test/av.png', send: async (p) => { sent.push(p); } }),
+            senderFor: async () => ({
+                avatarURL: 'https://cdn.test/av.png',
+                send: async (p) => { sent.push(p); return { id: 'm' + sent.length, crosspostable: true }; }
+            }),
             ...(over.opts || {})
         }
     };
@@ -129,6 +132,37 @@ test('postItems: posts without image when every step fails, counts noImage', asy
     const r = await sp.postItems(null, [{ dedupKey: 'n', caption: 'N', thumbnailUrl: 'https://c.test/t.jpg', url: URL1 }], opts);
     assert.strictEqual(r.posted, 1); assert.strictEqual(r.noImage, 1);
     assert.strictEqual(sent[0].files, undefined);
+});
+
+test('postItems: club posts use the existing sequenced autopublish when enabled', async () => {
+    const autopublish = require('../src/discord/extensions/autopublish');
+    const original = autopublish.sequencedPostPublish;
+    const calls = [];
+    autopublish.sequencedPostPublish = async (...args) => {
+        calls.push(args);
+        return { published: true, reason: 'ok' };
+    };
+    try {
+        const { opts } = rig();
+        const bot = {
+            cache: { settings: { autopublishEnabled: true, clubChannelId: 'announce-channel' }, pendingEvents: [] },
+            saveCache() {}
+        };
+        const r = await sp.postItems(null, [{
+            dedupKey: 'club-post-1', shortcode: 'club-post-1', title: 'Club event',
+            caption: 'Club event', url: URL1
+        }], { ...opts, bot, channelId: undefined });
+        assert.equal(r.posted, 1);
+        assert.equal(r.crossposted, 1);
+        assert.equal(r.crosspostFailed, 0);
+        assert.equal(calls.length, 1);
+        assert.equal(calls[0][2], 'main');
+        assert.equal(calls[0][3], 'clubs');
+        assert.equal(calls[0][4], 'announce-channel');
+        assert.equal(calls[0][5].id, 'm1', 'publish sequence receives the exact sent message instead of racing on latest');
+    } finally {
+        autopublish.sequencedPostPublish = original;
+    }
 });
 
 test('postItems releases marker when send fails; missing channel id throws', async () => {
