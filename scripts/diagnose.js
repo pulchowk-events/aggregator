@@ -32,6 +32,7 @@ const SRC = path.join(REPO, 'src');
 const { withPage, closeBrowser } = require(path.join(SRC, 'scrapers', 'browser'));
 const { delay } = require(path.join(SRC, 'scrapers', 'page'));
 const { detectPageState } = require(path.join(SRC, 'scrapers', 'diagnostics'));
+const { guessUrl } = require('./wizard/sourceUrl');
 
 // ---------- ANSI ----------
 const supportsColor = process.stdout.isTTY && !process.env.NO_COLOR;
@@ -209,41 +210,6 @@ async function runExtractor(name, type) {
     } catch (e) {
         return { error: e.message, durationMs: Date.now() - start };
     }
-}
-
-// ---------- url discovery ----------
-function guessUrl(extractorSource) {
-    // Strategy 1: template LIST_URL = `${BASE_URL}/path` — most specific,
-    // and the shape used by every per-link source (sathijob, internsathi,
-    // merojob, kumarijob, katajaam, nepvents). Must be tried BEFORE the
-    // BASE_URL fallback or we diagnose the homepage instead of the listing.
-    const baseMatch = extractorSource.match(/(?:BASE_URL|ROOT_URL)\s*=\s*['"`]([^'"`\n]+)['"`]/);
-    const baseUrl = baseMatch ? baseMatch[1] : null;
-
-    let m = extractorSource.match(/(?:LIST_URL|CATEGORY_URL|_URL)\s*=\s*`\$\{[^}]+\}([^`]+)`/);
-    if (m && baseUrl) {
-        // Trim a trailing ?/& or bare slash the source adds after BASE_URL
-        let suffix = m[1];
-        if (suffix.startsWith('?')) suffix = '/' + suffix;
-        return `${baseUrl}${suffix}`;
-    }
-
-    // Strategy 2: plain literal LIST_URL / CATEGORY_URL — a fully-formed
-    // absolute URL, e.g. khalti's KHALTI_EVENTS_URL or scholarshipsads'
-    // SCHOLARSHIPSADS_CATEGORIES[0].path.
-    m = extractorSource.match(/(?:LIST_URL|CATEGORY_URL|_URL)\s*=\s*['"`](https?:\/\/[^'"`\n]+)['"`]/);
-    if (m) return m[1];
-
-    // Strategy 3: array-of-objects literal, e.g. scholarshipsads'
-    // SCHOLARSHIPSADS_CATEGORIES = [{ key, label, path: 'https://...' }]
-    m = extractorSource.match(/path\s*:\s*['"`](https?:\/\/[^'"`\n]+)['"`]/);
-    if (m) return m[1];
-
-    // Strategy 4: bare BASE_URL (homepage) — last resort. Only useful for
-    // single-page sources that don't have a separate listing path.
-    if (baseUrl) return baseUrl;
-
-    return null;
 }
 
 // ---------- diagnose one source ----------

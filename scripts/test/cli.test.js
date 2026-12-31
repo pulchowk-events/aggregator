@@ -19,6 +19,7 @@ test('top-level help lists current commands and clean usage', () => {
 
     assert.equal(result.status, 0);
     assert.match(result.stdout, /add <url>/);
+    assert.match(result.stdout, /update <name>/);
     assert.match(result.stdout, /placeholders \[options\]/);
     assert.match(result.stdout, /maintenance <task>/);
     assert.match(result.stdout, /test-send \[options\]/);
@@ -33,6 +34,22 @@ test('add help documents the supported flag syntax', () => {
     assert.match(result.stdout, /--type <events\|jobs\|scholarships>/);
     assert.match(result.stdout, /--name <name>/);
     assert.match(result.stdout, /legacy positional form/);
+});
+
+test('update help explains candidate verification and supported options', () => {
+    const result = runCli('update', '--help');
+
+    assert.equal(result.status, 0);
+    assert.match(result.stdout, /Usage: pulchowk-events update <name>/);
+    assert.match(result.stdout, /--url <url>/);
+    assert.match(result.stdout, /replaced only after the candidate passes live verification/);
+});
+
+test('update refuses names that are not registered sources', () => {
+    const result = runCli('update', 'not-a-source');
+
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /No existing source named "not-a-source" was found/);
 });
 
 test('add reports missing type before starting the wizard', () => {

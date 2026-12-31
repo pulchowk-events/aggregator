@@ -14,7 +14,7 @@ const CLEAR_LINE = '\x1b[2K', MOVE_UP = (n) => `\x1b[${n}A`;
 
 const DIAMOND = '◆', CHECK = '✓', CROSS = '✗', ARROW = '❯';
 
-function banner({ name, type, url }) {
+function banner({ name, type, url, title = 'Pulchowk Events — New Source Wizard' }) {
     const width = 66;
     const line = `${CYAN}╭${'─'.repeat(width - 2)}╮${R}`;
     const empty = `${CYAN}│${' '.repeat(width - 2)}│${R}`;
@@ -25,7 +25,7 @@ function banner({ name, type, url }) {
     };
     console.log('');
     console.log(line);
-    console.log(row(`${B}Pulchowk Events — New Source Wizard${R}`));
+    console.log(row(`${B}${title}${R}`));
     console.log(empty);
     console.log(row(`${D}name  ${R}${B}${name}${R}  ${D}type  ${R}${B}${type}${R}`));
     console.log(row(`${D}url   ${R}${url}`));

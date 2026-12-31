@@ -525,6 +525,20 @@ pulchowk-events diagnose <name>
 
 This reports every selector the extractor uses, which ones broke, and which alternatives currently match. If you also want the formal verdict, `pulchowk-events verify <name>` runs the extractor end-to-end and prints the classifier's verdict.
 
+### When the site needs a full extractor refresh
+
+If the page structure changed substantially and the automatic selector fixer cannot handle it, use the guided update command instead of creating a second source:
+
+```bash
+pulchowk-events update <name>
+# Or specify the exact listing page:
+pulchowk-events update merojob --url "https://merojob.com/category/it-telecommunication?limit=100"
+```
+
+The command captures new listing/detail evidence and reuses the source wizard's prompt, clipboard, and verification flow. It tests the LLM result as a temporary candidate. The existing extractor is left untouched if the candidate is invalid or verification fails; after a passing verification, the candidate replaces only that extractor and the previous file is retained as a timestamped `.bak` backup. The wrapper and source identity do not change, so the bot will not register a duplicate source. Restart the bot after the update so it reloads the extractor.
+
+The listing URL is inferred from the existing extractor when possible. The command asks you to confirm or correct that URL; pass `--url` to provide it directly. `--profile` uses the warm Windows browser profile and requires the bot/browser using that profile to be stopped.
+
 **Find the origin.** The extractor file's first commit identifies which repair path applies:
 
 ```bash

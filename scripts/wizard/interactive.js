@@ -83,10 +83,12 @@ function previewLines(src, n = 4) {
     return src.split('\n').slice(0, n).map((l) => '    ' + l).join('\n');
 }
 
-function runVerify(name) {
+function runVerify(name, candidatePath) {
     return new Promise((resolve) => {
         let output = '';
-        const child = spawn('node', [path.join(REPO, 'scripts', 'verify-source.js'), name], {
+        const args = [path.join(REPO, 'scripts', 'verify-source.js'), name];
+        if (candidatePath) args.push('--candidate', candidatePath);
+        const child = spawn('node', args, {
             cwd: REPO, stdio: ['inherit', 'pipe', 'pipe']
         });
         child.stdout.on('data', (d) => { output += d; process.stdout.write(d); });
@@ -161,16 +163,24 @@ async function flowPasteAndVerify(ctx, totalSteps, stepOffset) {
     const write = await tui.confirm(`Write to ${relExtractor}?`, { defaultYes: true });
     if (!write) { tui.info('Skipped. Files remain untouched.'); return { ok: false, reason: 'skipped_write' }; }
 
-    try { if (fs.existsSync(extractorPath)) fs.copyFileSync(extractorPath, extractorPath + '.bak'); } catch (e) {}
+    let backedUp = false;
+    if (fs.existsSync(extractorPath)) {
+        try {
+            fs.copyFileSync(extractorPath, extractorPath + '.bak');
+            backedUp = true;
+        } catch (error) {
+            throw new Error(`Could not back up ${relExtractor}: ${error.message}`);
+        }
+    }
     fs.writeFileSync(extractorPath, code);
     tui.success(`Wrote ${relExtractor}`);
-    tui.info(`(Previous stub backed up as ${relExtractor}.bak)`);
+    if (backedUp) tui.info(`(Previous file backed up as ${relExtractor}.bak)`);
 
     tui.step(stepOffset + 3, totalSteps, 'Verify against the live site');
     console.log('');
     const sp = tui.spinner('Launching browser, scraping...');
     sp.start();
-    const result = await runVerify(name);
+    const result = await runVerify(name, ctx.candidatePath);
     sp.stop(
         result.ok
             ? `Verification passed (${result.itemCount} items, verdict "${result.verdict}")`
@@ -179,6 +189,10 @@ async function flowPasteAndVerify(ctx, totalSteps, stepOffset) {
     );
 
     if (result.ok) {
+        if (ctx.isUpdate) {
+            tui.success('The candidate passed verification. The existing extractor has not been replaced yet.');
+            return { ok: true };
+        }
         tui.step(stepOffset + 4, totalSteps, 'Done');
         console.log('');
         tui.success('Your extractor works against the live site.');
@@ -204,7 +218,11 @@ async function flowPasteAndVerify(ctx, totalSteps, stepOffset) {
     if (choice === 'regenerate') {
         const notes = await tui.input('Extra notes for the LLM (e.g. "needs scroll to load")');
         console.log('');
-        tui.info(`Re-run: node scripts/wizard/index.js ${ctx.url || '<url>'} ${name} ${ctx.type} --notes "${notes}"`);
+        if (ctx.isUpdate) {
+            tui.info(`Re-run: pulchowk-events update ${ctx.updateSourceName} --url "${ctx.url}" --notes "${notes}"`);
+        } else {
+            tui.info(`Re-run: node scripts/wizard/index.js ${ctx.url || '<url>'} ${name} ${ctx.type} --notes "${notes}"`);
+        }
         return { ok: false, reason: 'regenerate' };
     }
     return { ok: false, reason: 'user_exit' };
@@ -212,14 +230,25 @@ async function flowPasteAndVerify(ctx, totalSteps, stepOffset) {
 
 async function runInteractive(ctx) {
     const relPrompt = path.relative(REPO, ctx.promptPath);
-    tui.banner({ name: ctx.name, type: ctx.type, url: ctx.url || '(from cache)' });
+    tui.banner({
+        name: ctx.updateSourceName || ctx.name,
+        type: ctx.type,
+        url: ctx.url || '(from cache)',
+        title: ctx.isUpdate ? 'Pulchowk Events — Update Existing Source' : undefined
+    });
 
     tui.step(1, 7, 'Files written');
     console.log('');
-    tui.success(path.relative(REPO, ctx.wrapperPath));
-    tui.info('  source wrapper (5 lines, no editing needed)');
+    if (ctx.isUpdate) {
+        tui.info('  candidate is a temporary extractor file and is not registered as a source');
+    } else {
+        tui.success(path.relative(REPO, ctx.wrapperPath));
+        tui.info('  source wrapper (5 lines, no editing needed)');
+    }
     tui.success(path.relative(REPO, ctx.extractorPath));
-    tui.info('  extractor STUB — needs the LLM\'s code');
+    tui.info(ctx.isUpdate
+        ? '  temporary candidate — the existing extractor stays unchanged until verification passes'
+        : '  extractor STUB — needs the LLM\'s code');
     tui.success(relPrompt);
     tui.info(`  the prompt for the LLM (${(fs.statSync(ctx.promptPath).size / 1024).toFixed(1)} KB)`);
 

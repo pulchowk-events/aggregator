@@ -6,6 +6,7 @@
 //
 // Usage:
 //   node scripts/verify-source.js <source-name>
+//   node scripts/verify-source.js <source-name> --candidate <extractor-file>
 //   node scripts/verify-source.js scholarshipsads
 //   node scripts/verify-source.js katajaam
 //
@@ -13,10 +14,14 @@
 // wrapper), prints the result shape, and reports the item count + a sample.
 
 const path = require('path');
+const fs = require('fs');
 
-const sourceName = process.argv[2];
-if (!sourceName) {
-    console.error('Usage: node scripts/verify-source.js <source-name>');
+const args = process.argv.slice(2);
+const sourceName = args[0];
+const candidateIndex = args.indexOf('--candidate');
+const candidatePath = candidateIndex === -1 ? null : args[candidateIndex + 1];
+if (!sourceName || (candidateIndex !== -1 && (!candidatePath || candidatePath.startsWith('--')))) {
+    console.error('Usage: node scripts/verify-source.js <source-name> [--candidate <extractor-file>]');
     console.error('Example: node scripts/verify-source.js scholarshipsads');
     process.exit(1);
 }
@@ -29,7 +34,6 @@ const { classifyOutcome } = require(path.join(REPO, 'src', 'scrapers', 'diagnost
 const { normalizeByType } = require(path.join(REPO, 'src', 'scrapers', 'scrapeAll'));
 
 // Find the source's type by scanning all type dirs
-const fs = require('fs');
 const TYPES = ['events', 'jobs', 'scholarships'];
 let sourceType = null;
 for (const t of TYPES) {
@@ -46,7 +50,25 @@ if (!sourceType) {
     console.log(`  node: ${process.version}, platform: ${process.platform}`);
     console.log('');
 
-    const { extractor, isStub } = loadExtractor(sourceType, sourceName);
+    let extractor;
+    let isStub = false;
+    try {
+        if (candidatePath) {
+            const resolvedCandidatePath = path.resolve(candidatePath);
+            if (!fs.existsSync(resolvedCandidatePath)) {
+                throw new Error(`Candidate extractor does not exist: ${resolvedCandidatePath}`);
+            }
+            extractor = require(resolvedCandidatePath);
+            if (!extractor || typeof extractor.extract !== 'function') {
+                throw new Error('Candidate extractor must export an extract() function');
+            }
+        } else {
+            ({ extractor, isStub } = loadExtractor(sourceType, sourceName));
+        }
+    } catch (error) {
+        console.error(`❌ Could not load extractor for "${sourceName}": ${error.message}`);
+        process.exit(1);
+    }
     if (isStub) {
         console.error('❌ Only .example.js stub present — no real extractor installed.');
         process.exit(1);
