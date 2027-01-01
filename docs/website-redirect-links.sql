@@ -2,6 +2,8 @@
 -- The bot writes through its website service-role client. The website resolves
 -- a redirect through the public RPC, which returns only the target URL.
 
+-- Legacy schema for /r/... links already sent in older Discord messages.
+-- New announcements link to website detail pages and do not write this table.
 create table if not exists public.bot_link_redirects (
     id uuid primary key,
     category text not null check (category in ('events', 'jobs', 'scholarships')),

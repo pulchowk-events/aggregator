@@ -90,26 +90,36 @@ function resolveChannelId(bot, categoryKey, mode) {
 }
 
 async function buildPostMessage(bot, event, pingMention, mode) {
-    let redirectUrl = null;
+    let websitePageUrl = null;
     const websiteSync = bot && bot.websiteSync;
-    const shouldUseRedirect = mode === 'main'
-        || (mode === 'test' && env.WEBSITE_TEST_REDIRECTS_ENABLED);
-    if (shouldUseRedirect && websiteSync && typeof websiteSync.ensureRedirectUrl === 'function') {
+    const shouldUsePageLink = env.WEBSITE_PAGE_LINKS_ENABLED
+        && (mode === 'main' || (mode === 'test' && env.WEBSITE_TEST_PAGE_LINKS_ENABLED));
+    if (shouldUsePageLink && websiteSync && typeof websiteSync.ensurePageUrl === 'function') {
         try {
-            redirectUrl = await websiteSync.ensureRedirectUrl(event, mode);
+            websitePageUrl = await websiteSync.ensurePageUrl(event, mode);
         } catch (error) {
             const errorMessage = error && error.message ? error.message : String(error);
-            console.error(`⚠️ [websiteRedirect] Failed to prepare a website link for "${event.title || '(untitled)'}": ${errorMessage}`);
-            auditLog('website_redirect_fallback', 'Using the direct link because the redirect integration failed', {
+            console.error(`⚠️ [websitePageLink] Failed to prepare a website detail link for "${event.title || '(untitled)'}": ${errorMessage}`);
+            auditLog('website_page_link_fallback', 'Using the direct link because the website page integration failed', {
                 eventId: event.id || null,
                 title: event.title || null,
                 itemType: event.itemType || 'event',
-                reason: 'redirect_integration_failed',
+                reason: 'page_integration_failed',
                 error: errorMessage
             }, 'warn');
         }
+    } else if (shouldUsePageLink) {
+        const message = 'Using the direct link because the website page integration is unavailable';
+        console.warn(`⚠️ [websitePageLink] ${message}`);
+        auditLog('website_page_link_fallback', message, {
+            eventId: event.id || null,
+            title: event.title || null,
+            itemType: event.itemType || 'event',
+            mode,
+            reason: 'integration_unavailable'
+        }, 'warn');
     }
-    const postEvent = redirectUrl ? { ...event, registrationUrl: redirectUrl } : event;
+    const postEvent = websitePageUrl ? { ...event, registrationUrl: websitePageUrl } : event;
     return buildPostContent(postEvent, pingMention);
 }
 

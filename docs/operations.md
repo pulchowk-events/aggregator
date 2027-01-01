@@ -193,9 +193,9 @@ Supabase — website sync:
 |---|---|
 | `WEBSITE_SUPABASE_URL` | Public site project URL |
 | `WEBSITE_SUPABASE_SERVICE_ROLE_KEY` | Service-role JWT |
-| `WEBSITE_REDIRECTS_ENABLED` | Default `false`. Enable after deploying the website redirect route and running [`website-redirect-links.sql`](website-redirect-links.sql). |
-| `WEBSITE_TEST_REDIRECTS_ENABLED` | Default `false`. Explicitly permits test-channel messages to use the redirect helper. Requires `WEBSITE_REDIRECTS_ENABLED=true`; successful test posts create durable redirect rows. |
-| `WEBSITE_PUBLIC_URL` | Public website origin used to build `/r/{category}/{id}` redirect links. Required when redirects are enabled. |
+| `WEBSITE_PAGE_LINKS_ENABLED` | Default `false`. Enables direct links to public event/job/scholarship detail pages. The bot upserts the matching listing row before posting. |
+| `WEBSITE_TEST_PAGE_LINKS_ENABLED` | Default `false`. In `DEV_MODE`, explicitly permits a test-mode post to upsert only its own detail row; it does not enable full sync or pruning. Requires `WEBSITE_PAGE_LINKS_ENABLED=true`. |
+| `WEBSITE_PUBLIC_URL` | Public website origin used to build `/{category}/{id}` detail-page URLs. Required when page links are enabled. |
 | `WEBSITE_SYNC_ENABLED` | Default `true`. Set to `false` to disable entirely. |
 | `WEBSITE_SYNC_DRY_RUN` | Default `false`. Set to `true` to log what *would* sync without writing. |
 | `WEBSITE_EVENTS_TABLE` | Default `events`. |
@@ -211,11 +211,13 @@ Supabase — website sync:
 
 Everything after this section assumes `.env` is populated. The setup wizard (`pulchowk-events setup`) can generate `.env` interactively — see [Setup wizard](#setup-wizard).
 
-### Website redirect rollout
+### Website detail-page links
 
-Run [`website-redirect-links.sql`](website-redirect-links.sql) in the **website's** Supabase project, then deploy the website route that calls `resolve_bot_link_redirect(p_category, p_id)` and redirects to its returned `target_url`. The route contract is `/r/events/{uuid}`, `/r/jobs/{uuid}`, and `/r/scholarships/{uuid}`. A missing record should return a not-found response; it must not accept a client-supplied destination URL.
+The public site already serves detail pages at `/events/{uuid}`, `/jobs/{uuid}`, and `/scholarships/{uuid}`. Set `WEBSITE_PUBLIC_URL` to the public site origin and enable `WEBSITE_PAGE_LINKS_ENABLED`. Before a new announcement is sent, the bot maps the item using the same mapper and deterministic row ID as regular website sync, upserts that row into the matching website table, and then posts the direct detail-page URL. The page itself retains the source/apply link. If the row cannot be prepared or the upsert fails, the bot records a fallback and keeps the original source URL.
 
-Only after the route is deployed, set `WEBSITE_PUBLIC_URL` to the public site origin and `WEBSITE_REDIRECTS_ENABLED=true` in the bot environment. The bot upserts each redirect record immediately before a live announcement and uses the website URL only after the upsert succeeds. Test posts keep direct links unless `WEBSITE_TEST_REDIRECTS_ENABLED=true` is explicitly set as well. In `DEV_MODE`, that opt-in permits only the test post's redirect-registry upsert; live posts, listing sync/pruning, and archival sync remain blocked, and `WEBSITE_SYNC_DRY_RUN=true` still blocks the redirect write. Test redirect rows are durable, may be written to the configured website project, and are not automatically pruned. Failed/unconfigured writes keep the existing direct link.
+Test-channel detail links are opt-in through `WEBSITE_TEST_PAGE_LINKS_ENABLED`. With `DEV_MODE=true`, this permits only the single test item's row upsert; it does not permit full listing sync, pruning, or live posts. `WEBSITE_SYNC_DRY_RUN=true` still blocks the write. The row is durable in the configured website project and is not automatically removed by the test post. Existing `/r/...` links from older messages still depend on the legacy route and redirect rows, but no new announcement links to `/r/...`.
+
+For compatibility during rollout, `WEBSITE_REDIRECTS_ENABLED` and `WEBSITE_TEST_REDIRECTS_ENABLED` are accepted as aliases only when the corresponding new page-link setting is unset. Prefer the `WEBSITE_PAGE_LINKS_ENABLED` names in all environments.
 
 ### Server-specific config files
 
