@@ -52,10 +52,11 @@ function setup(options = {}) {
         WEBSITE_SUPABASE_URL: options.supabaseConfigured === false ? '' : 'https://website-project.example',
         WEBSITE_SUPABASE_SERVICE_ROLE_KEY: options.supabaseConfigured === false ? '' : 'test-service-key',
         WEBSITE_REDIRECTS_ENABLED: options.enabled !== false,
+        WEBSITE_TEST_REDIRECTS_ENABLED: options.testRedirectsEnabled === true,
         WEBSITE_PUBLIC_URL: options.publicUrl === undefined ? 'https://pulchowk-events.example' : options.publicUrl,
         WEBSITE_SYNC_ENABLED: options.syncEnabled !== false,
         WEBSITE_SYNC_DRY_RUN: options.dryRun === true,
-        DEV_MODE: false
+        DEV_MODE: options.devMode === true
     });
 
     const engine = require(P('integrations', 'websiteSync', 'engine'));
@@ -92,7 +93,7 @@ function connectedBot(h) {
     return {
         ...bot(),
         websiteSync: {
-            ensureRedirectUrl: (item) => h.redirects.ensureRedirectUrl(bot(), item)
+            ensureRedirectUrl: (item, mode) => h.redirects.ensureRedirectUrl(bot(), item, mode)
         }
     };
 }
@@ -362,6 +363,83 @@ test('live announcements use confirmed website URLs, test posts and failures ret
         assert.doesNotMatch(content, /pulchowk-events\.example/);
     } finally {
         failed.restore();
+    }
+});
+
+test('opted-in test announcements use the same redirect mapping and route for every category', async () => {
+    const h = setup({ testRedirectsEnabled: true, devMode: true });
+    try {
+        const { buildPostMessage } = require(P('posting', 'post'));
+        const postingBot = connectedBot(h);
+        const cases = [
+            {
+                category: 'events',
+                item: { id: 'test-event', title: 'Event', date: 'Tomorrow', url: 'https://source.example/event', registrationUrl: 'https://apply.example/event' },
+                target: 'https://apply.example/event'
+            },
+            {
+                category: 'jobs',
+                item: { itemType: 'job', title: 'Engineer', company: 'Acme', url: 'https://jobs.example/listing', registrationUrl: 'https://apply.example/job' },
+                target: 'https://apply.example/job'
+            },
+            {
+                category: 'scholarships',
+                item: { itemType: 'scholarship', title: 'Award', url: 'https://source.example/scholarship', registrationUrl: 'https://apply.example/scholarship' },
+                target: 'https://apply.example/scholarship'
+            }
+        ];
+
+        assert.equal(h.engine.DRY_RUN, true, 'DEV_MODE keeps general website sync in dry-run');
+        for (const entry of cases) {
+            const content = await buildPostMessage(postingBot, entry.item, null, 'test');
+            assert.match(content, new RegExp(`/r/${entry.category}/[0-9a-f-]{36}`));
+            assert.doesNotMatch(content, /source\.example|apply\.example|jobs\.example/);
+        }
+
+        assert.equal(h.calls.length, cases.length);
+        for (let i = 0; i < cases.length; i++) {
+            assert.equal(h.calls[i].table, 'bot_link_redirects');
+            assert.equal(h.calls[i].row.category, cases[i].category);
+            assert.equal(h.calls[i].row.target_url, cases[i].target);
+            assert.deepEqual(h.calls[i].opts, { onConflict: 'id' });
+        }
+    } finally {
+        h.restore();
+    }
+});
+
+test('test redirect opt-in cannot bypass live DEV_MODE or explicit website dry-run', async () => {
+    const h = setup({ testRedirectsEnabled: true, devMode: true });
+    try {
+        const { buildPostMessage } = require(P('posting', 'post'));
+        const event = { id: 'dev-live', title: 'Event', date: 'Tomorrow', url: 'https://source.example/event' };
+        const content = await buildPostMessage(connectedBot(h), event, null, 'main');
+        assert.match(content, /source\.example/);
+        assert.equal(h.calls.length, 0);
+    } finally {
+        h.restore();
+    }
+
+    const globallyDisabled = setup({ enabled: false, testRedirectsEnabled: true, devMode: true });
+    try {
+        const { buildPostMessage } = require(P('posting', 'post'));
+        const event = { id: 'dev-test-global-off', title: 'Event', date: 'Tomorrow', url: 'https://source.example/event' };
+        const content = await buildPostMessage(connectedBot(globallyDisabled), event, null, 'test');
+        assert.match(content, /source\.example/);
+        assert.equal(globallyDisabled.calls.length, 0);
+    } finally {
+        globallyDisabled.restore();
+    }
+
+    const dryRun = setup({ testRedirectsEnabled: true, devMode: true, dryRun: true });
+    try {
+        const { buildPostMessage } = require(P('posting', 'post'));
+        const event = { id: 'dev-test-dry-run', title: 'Event', date: 'Tomorrow', url: 'https://source.example/event' };
+        const content = await buildPostMessage(connectedBot(dryRun), event, null, 'test');
+        assert.match(content, /source\.example/);
+        assert.equal(dryRun.calls.length, 0);
+    } finally {
+        dryRun.restore();
     }
 });
 

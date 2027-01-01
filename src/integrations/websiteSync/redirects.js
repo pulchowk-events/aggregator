@@ -66,8 +66,10 @@ function recordFallback(item, reason, error = null) {
     return null;
 }
 
-async function ensureRedirectUrl(bot, item) {
+async function ensureRedirectUrl(bot, item, mode = 'main') {
     if (!env.WEBSITE_REDIRECTS_ENABLED) return null;
+    if (mode !== 'main' && mode !== 'test') return null;
+    if (mode === 'test' && !env.WEBSITE_TEST_REDIRECTS_ENABLED) return null;
 
     const category = getRedirectCategory(item);
     const targetUrl = getRedirectDestination(item);
@@ -89,7 +91,13 @@ async function ensureRedirectUrl(bot, item) {
     if (!redirectUrl) return recordFallback(item, 'invalid_website_public_url');
     if (!engine.isEnabled()) return recordFallback(item, 'website_sync_disabled');
     if (!engine.isConfigured()) return recordFallback(item, 'website_supabase_not_configured');
-    if (engine.DRY_RUN) return recordFallback(item, 'website_sync_dry_run');
+    if (engine.DRY_RUN) {
+        const optedInDevTestWrite = mode === 'test'
+            && env.DEV_MODE === true
+            && env.WEBSITE_TEST_REDIRECTS_ENABLED
+            && env.WEBSITE_SYNC_DRY_RUN !== true;
+        if (!optedInDevTestWrite) return recordFallback(item, 'website_sync_dry_run');
+    }
 
     const client = engine.getWebsiteSupabase();
     if (!client) return recordFallback(item, 'website_supabase_not_configured');

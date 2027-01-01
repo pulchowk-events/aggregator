@@ -194,6 +194,7 @@ Supabase — website sync:
 | `WEBSITE_SUPABASE_URL` | Public site project URL |
 | `WEBSITE_SUPABASE_SERVICE_ROLE_KEY` | Service-role JWT |
 | `WEBSITE_REDIRECTS_ENABLED` | Default `false`. Enable after deploying the website redirect route and running [`website-redirect-links.sql`](website-redirect-links.sql). |
+| `WEBSITE_TEST_REDIRECTS_ENABLED` | Default `false`. Explicitly permits test-channel messages to use the redirect helper. Requires `WEBSITE_REDIRECTS_ENABLED=true`; successful test posts create durable redirect rows. |
 | `WEBSITE_PUBLIC_URL` | Public website origin used to build `/r/{category}/{id}` redirect links. Required when redirects are enabled. |
 | `WEBSITE_SYNC_ENABLED` | Default `true`. Set to `false` to disable entirely. |
 | `WEBSITE_SYNC_DRY_RUN` | Default `false`. Set to `true` to log what *would* sync without writing. |
@@ -214,7 +215,7 @@ Everything after this section assumes `.env` is populated. The setup wizard (`pu
 
 Run [`website-redirect-links.sql`](website-redirect-links.sql) in the **website's** Supabase project, then deploy the website route that calls `resolve_bot_link_redirect(p_category, p_id)` and redirects to its returned `target_url`. The route contract is `/r/events/{uuid}`, `/r/jobs/{uuid}`, and `/r/scholarships/{uuid}`. A missing record should return a not-found response; it must not accept a client-supplied destination URL.
 
-Only after the route is deployed, set `WEBSITE_PUBLIC_URL` to the public site origin and `WEBSITE_REDIRECTS_ENABLED=true` in the bot environment. The bot upserts each redirect record immediately before a live announcement and uses the website URL only after the upsert succeeds. Test posts and failed/unconfigured writes keep the existing direct link. Redirect rows are intentionally not part of listing reconciliation and are not pruned.
+Only after the route is deployed, set `WEBSITE_PUBLIC_URL` to the public site origin and `WEBSITE_REDIRECTS_ENABLED=true` in the bot environment. The bot upserts each redirect record immediately before a live announcement and uses the website URL only after the upsert succeeds. Test posts keep direct links unless `WEBSITE_TEST_REDIRECTS_ENABLED=true` is explicitly set as well. In `DEV_MODE`, that opt-in permits only the test post's redirect-registry upsert; live posts, listing sync/pruning, and archival sync remain blocked, and `WEBSITE_SYNC_DRY_RUN=true` still blocks the redirect write. Test redirect rows are durable, may be written to the configured website project, and are not automatically pruned. Failed/unconfigured writes keep the existing direct link.
 
 ### Server-specific config files
 

@@ -33,6 +33,7 @@
 
 const axios = require('axios');
 const { AttachmentBuilder } = require('discord.js');
+const env = require('../config/env');
 const { auditLog } = require('../core/auditLogger');
 const markers = require('../core/markers');
 const { resolveAttachmentImage } = require('./imageBytes');
@@ -91,9 +92,11 @@ function resolveChannelId(bot, categoryKey, mode) {
 async function buildPostMessage(bot, event, pingMention, mode) {
     let redirectUrl = null;
     const websiteSync = bot && bot.websiteSync;
-    if (mode === 'main' && websiteSync && typeof websiteSync.ensureRedirectUrl === 'function') {
+    const shouldUseRedirect = mode === 'main'
+        || (mode === 'test' && env.WEBSITE_TEST_REDIRECTS_ENABLED);
+    if (shouldUseRedirect && websiteSync && typeof websiteSync.ensureRedirectUrl === 'function') {
         try {
-            redirectUrl = await websiteSync.ensureRedirectUrl(event);
+            redirectUrl = await websiteSync.ensureRedirectUrl(event, mode);
         } catch (error) {
             const errorMessage = error && error.message ? error.message : String(error);
             console.error(`⚠️ [websiteRedirect] Failed to prepare a website link for "${event.title || '(untitled)'}": ${errorMessage}`);
